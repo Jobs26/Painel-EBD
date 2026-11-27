@@ -4,7 +4,7 @@ import { RadioButton, Text } from 'react-native-paper';
 
 import PeopleGroupIcon from '@assets/icons/people-group-sm.svg';
 import { useEscola } from '@/data/EscolaContext';
-import { FAIXAS_ETARIAS, faixaDaIdade } from '@/data/mock';
+import { descricaoIdade, faixaDaIdade } from '@/data/turmas';
 import { colors, fonts } from '@/theme';
 
 type TurmaPickerProps = {
@@ -12,54 +12,73 @@ type TurmaPickerProps = {
   onChange: (turmaId: string | null) => void;
   /** Idade do aluno: destaca a turma da faixa etária correspondente. */
   idade: number | null;
+  /** Mostra a opção "Sem turma" (cadastro). Na transferência fica de fora. */
+  semTurma?: boolean;
+  /** Turma atual do aluno (transferência): aparece desabilitada, com o selo "Turma atual". */
+  turmaAtual?: string | null;
 };
 
 const SEM_TURMA = 'sem-turma';
 
-/** Lista de opções (seleção única) com as turmas ativas para vincular o aluno. */
-export function TurmaPicker({ value, onChange, idade }: TurmaPickerProps) {
-  const { turmas, alunos } = useEscola();
-  const faixaRecomendada = idade !== null ? faixaDaIdade(idade) : null;
+/** Lista de opções (seleção única) com as turmas ATIVAS para vincular ou transferir o aluno. */
+export function TurmaPicker({ value, onChange, idade, semTurma = true, turmaAtual = null }: TurmaPickerProps) {
+  const { turmas, alunos, faixas } = useEscola();
+  const faixaRecomendada = idade !== null ? faixaDaIdade(idade, faixas) : null;
+  const faixaPorId = useMemo(() => new Map(faixas.map((f) => [f.id, f])), [faixas]);
 
-  const opcoes = useMemo(() => {
-    // Turmas ativas + a turma atual do aluno, mesmo se tiver sido desativada.
-    const lista = turmas.filter((t) => t.ativa || t.id === value);
-    return lista.sort((a, b) => {
-      const ra = Number(a.faixaEtaria === faixaRecomendada);
-      const rb = Number(b.faixaEtaria === faixaRecomendada);
-      return rb - ra || a.nome.localeCompare(b.nome, 'pt-BR');
-    });
-  }, [turmas, value, faixaRecomendada]);
+  const opcoes = useMemo(
+    () =>
+      turmas
+        .filter((t) => t.ativa)
+        .sort((a, b) => {
+          // A turma atual fica no topo; depois a recomendada pela idade; depois por nome.
+          const atual = Number(b.id === turmaAtual) - Number(a.id === turmaAtual);
+          const ra = Number(a.faixaEtariaId === faixaRecomendada);
+          const rb = Number(b.faixaEtariaId === faixaRecomendada);
+          return atual || rb - ra || a.nome.localeCompare(b.nome, 'pt-BR');
+        }),
+    [turmas, turmaAtual, faixaRecomendada],
+  );
+  const selecionaveis = opcoes.filter((t) => t.id !== turmaAtual).length;
 
   const totalAlunos = (turmaId: string) => alunos.filter((a) => a.ativo && a.turmaId === turmaId).length;
 
   return (
     <RadioButton.Group value={value ?? SEM_TURMA} onValueChange={(v) => onChange(v === SEM_TURMA ? null : v)}>
-      <Opcao
-        valor={SEM_TURMA}
-        selecionado={value === null}
-        titulo="Sem turma"
-        detalhe="Vincular depois"
-        onPress={() => onChange(null)}
-      />
+      {semTurma ? (
+        <Opcao
+          valor={SEM_TURMA}
+          selecionado={value === null}
+          titulo="Sem turma"
+          detalhe="Vincular depois"
+          onPress={() => onChange(null)}
+        />
+      ) : null}
       {opcoes.map((turma) => {
-        const faixa = FAIXAS_ETARIAS.find((f) => f.value === turma.faixaEtaria);
+        const faixa = faixaPorId.get(turma.faixaEtariaId);
+        const idadeFaixa = faixa ? descricaoIdade(faixa) : '';
         const n = totalAlunos(turma.id);
+        const atual = turma.id === turmaAtual;
         return (
           <Opcao
             key={turma.id}
             valor={turma.id}
             selecionado={value === turma.id}
             titulo={turma.nome}
-            detalhe={`${faixa?.label} (${faixa?.idade}) · ${n} aluno${n === 1 ? '' : 's'}${turma.ativa ? '' : ' · Inativa'}`}
-            recomendada={turma.ativa && turma.faixaEtaria === faixaRecomendada}
+            detalhe={`${faixa?.nome ?? 'Sem faixa'}${idadeFaixa ? ` (${idadeFaixa})` : ''} · ${n} aluno${n === 1 ? '' : 's'}`}
+            selo={atual ? 'Turma atual' : turma.faixaEtariaId === faixaRecomendada ? 'Recomendada' : undefined}
+            desabilitada={atual}
             icone
             onPress={() => onChange(turma.id)}
           />
         );
       })}
-      {opcoes.length === 0 ? (
-        <Text style={styles.empty}>Nenhuma turma ativa. Cadastre uma na tela de Turmas.</Text>
+      {selecionaveis === 0 ? (
+        <Text style={styles.empty}>
+          {semTurma
+            ? 'Nenhuma turma ativa. Cadastre uma na tela de Turmas.'
+            : 'Nenhuma outra turma ativa. Cadastre ou reative uma na tela de Turmas.'}
+        </Text>
       ) : null}
     </RadioButton.Group>
   );
@@ -70,19 +89,27 @@ type OpcaoProps = {
   selecionado: boolean;
   titulo: string;
   detalhe: string;
-  recomendada?: boolean;
+  /** "Recomendada" (verde) ou "Turma atual" (cinza, com a opção desabilitada). */
+  selo?: string;
+  desabilitada?: boolean;
   icone?: boolean;
   onPress: () => void;
 };
 
-function Opcao({ valor, selecionado, titulo, detalhe, recomendada = false, icone = false, onPress }: OpcaoProps) {
+function Opcao({ valor, selecionado, titulo, detalhe, selo, desabilitada = false, icone = false, onPress }: OpcaoProps) {
   return (
     <Pressable
       onPress={onPress}
+      disabled={desabilitada}
       accessibilityRole="radio"
-      accessibilityState={{ checked: selecionado }}
-      accessibilityLabel={`${titulo}${recomendada ? ', recomendada' : ''}`}
-      style={({ pressed }) => [styles.row, selecionado && styles.rowSelected, pressed && styles.pressed]}
+      accessibilityState={{ checked: selecionado, disabled: desabilitada }}
+      accessibilityLabel={`${titulo}${selo ? `, ${selo.toLocaleLowerCase('pt-BR')}` : ''}`}
+      style={({ pressed }) => [
+        styles.row,
+        selecionado && styles.rowSelected,
+        desabilitada && styles.rowDisabled,
+        pressed && styles.pressed,
+      ]}
     >
       <View style={styles.icon}>{icone ? <PeopleGroupIcon /> : null}</View>
       <View style={styles.info}>
@@ -90,9 +117,9 @@ function Opcao({ valor, selecionado, titulo, detalhe, recomendada = false, icone
           <Text style={styles.titulo} numberOfLines={1}>
             {titulo}
           </Text>
-          {recomendada ? (
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>Recomendada</Text>
+          {selo ? (
+            <View style={[styles.badge, desabilitada && styles.badgeAtual]}>
+              <Text style={styles.badgeText}>{selo}</Text>
             </View>
           ) : null}
         </View>
@@ -100,7 +127,12 @@ function Opcao({ valor, selecionado, titulo, detalhe, recomendada = false, icone
           {detalhe}
         </Text>
       </View>
-      <RadioButton.Android value={valor} color={colors.primary} uncheckedColor={colors.subtext} />
+      <RadioButton.Android
+        value={valor}
+        disabled={desabilitada}
+        color={colors.primary}
+        uncheckedColor={colors.subtext}
+      />
     </Pressable>
   );
 }
@@ -121,6 +153,10 @@ const styles = StyleSheet.create({
   rowSelected: {
     borderColor: colors.primary,
     backgroundColor: colors.navActive,
+  },
+  rowDisabled: {
+    backgroundColor: colors.fieldDisabled,
+    borderColor: colors.fieldBorder,
   },
   pressed: {
     opacity: 0.75,
@@ -153,6 +189,9 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 10,
     backgroundColor: colors.presence,
+  },
+  badgeAtual: {
+    backgroundColor: colors.subtext,
   },
   badgeText: {
     fontFamily: fonts.interSemiBold,

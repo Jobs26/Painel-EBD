@@ -1,21 +1,32 @@
 import { Pressable, StyleSheet, View } from 'react-native';
 import { Icon, Text } from 'react-native-paper';
 
-import { categoriaDoGasto, type Gasto } from '@/data/gastos';
+import { type Gasto } from '@/data/gastos';
 import { dataNumerica } from '@/data/relatorio';
 import { colors, fonts } from '@/theme';
 import { formatBRL } from '@/utils/currency';
 
 type GastoCardProps = {
   gasto: Gasto;
-  /** Sem `onPress` (trimestre fechado) o card é só de consulta. */
+  /** Sem `onPress` (período fechado) o card é só de consulta. */
   onPress?: () => void;
+  /** Mostra um cadeado (gasto de período fechado). */
+  travado?: boolean;
 };
 
+/** Ícone pelo nome do tipo (os tipos são cadastrados no Perfil; o resto usa o recibo). */
+function iconeDoTipo(nome: string) {
+  const n = nome.toLocaleLowerCase('pt-BR');
+  if (n.includes('revista') || n.includes('livro') || n.includes('bíblia')) return 'book-open-variant';
+  if (n.includes('insumo') || n.includes('material')) return 'package-variant-closed';
+  if (n.includes('lanche') || n.includes('alimenta')) return 'food-apple-outline';
+  if (n.includes('limpeza')) return 'broom';
+  return 'receipt-text-outline';
+}
+
 /** Um gasto da lista: tipo, nome, data, descrição e valor abatido. */
-export function GastoCard({ gasto, onPress }: GastoCardProps) {
-  const categoria = categoriaDoGasto(gasto.categoria);
-  const resumo = `${categoria.label} · ${dataNumerica(gasto.data)}`;
+export function GastoCard({ gasto, onPress, travado = false }: GastoCardProps) {
+  const resumo = `${gasto.tipoNome || 'Sem tipo'} · ${dataNumerica(gasto.data)}`;
 
   return (
     <Pressable
@@ -26,7 +37,7 @@ export function GastoCard({ gasto, onPress }: GastoCardProps) {
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}
     >
       <View style={styles.icone}>
-        <Icon source={categoria.icon} size={20} color={colors.primary} />
+        <Icon source={iconeDoTipo(gasto.tipoNome)} size={20} color={colors.primary} />
       </View>
       <View style={styles.texto}>
         <Text style={styles.nome} numberOfLines={1}>
@@ -40,7 +51,11 @@ export function GastoCard({ gasto, onPress }: GastoCardProps) {
         ) : null}
       </View>
       <Text style={styles.valor}>{formatBRL(-gasto.valor)}</Text>
-      {onPress ? <Icon source="chevron-right" size={20} color={colors.subtext} /> : null}
+      {onPress ? (
+        <Icon source="chevron-right" size={20} color={colors.subtext} />
+      ) : travado ? (
+        <Icon source="lock-outline" size={18} color={colors.subtext} />
+      ) : null}
     </Pressable>
   );
 }

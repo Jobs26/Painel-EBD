@@ -23,7 +23,8 @@ import { useContagemRegressiva } from '@/utils/useContagemRegressiva';
 
 /**
  * Recuperação de senha, etapa 2: código recebido no e-mail + nova senha.
- * Deu certo → senha trocada, código invalidado e o usuário entra no app.
+ * Deu certo → senha trocada, código invalidado e volta para o login (o usuário entra
+ * com a senha nova; não entra direto no app).
  */
 export default function RedefinirSenhaScreen() {
   const { email } = useLocalSearchParams<{ email?: string }>();
@@ -49,8 +50,9 @@ export default function RedefinirSenhaScreen() {
     setEnviando(true);
     const resultado = await redefinirSenha(email, codigo, senha);
     setEnviando(false);
-    if (!resultado.ok) setErro(resultado.erro);
-    // Sucesso: a sessão nova leva para a Home (layout raiz).
+    if (!resultado.ok) return setErro(resultado.erro);
+    // Volta para o login que abriu o "Esqueceu a senha?" (ou abre um, se não houver).
+    router.dismissTo({ pathname: '/login', params: { email, senhaRedefinida: '1' } });
   };
 
   const reenviar = async () => {

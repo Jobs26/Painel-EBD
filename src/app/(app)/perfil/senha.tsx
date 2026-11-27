@@ -11,36 +11,39 @@ import { useEscola } from '@/data/EscolaContext';
 import {
   CODIGO_DIGITOS,
   CODIGO_VALIDADE_MS,
-  MAX_TENTATIVAS_CODIGO,
   REENVIO_SEGUNDOS,
   REQUISITOS_SENHA,
-  gerarCodigo,
   mascararEmail,
   novaSenhaValida,
 } from '@/data/senha';
 import { colors, fonts } from '@/theme';
 
-type Envio = { codigo: string; enviadoEm: number; tentativas: number };
-
 /**
- * Alterar senha em 3 etapas (regra completa em `src/data/senha.ts`):
- * 1) enviar código ao e-mail, 2) digitar o código, 3) senha atual + nova senha.
+ * Alterar senha em 3 etapas (regra completa em `src/data/senha.ts`), pelo Supabase Auth:
+ * 1) enviar código ao e-mail, 2) conferir o código, 3) senha atual + nova senha.
  */
 export default function AlterarSenhaScreen() {
-  const { usuario } = useAuth();
-  const { senhaConfere, alterarSenha, avisar } = useEscola();
-  const emailMascarado = mascararEmail(usuario?.email ?? '');
+  const { usuario, session, enviarCodigoSenha, conferirCodigoSenha, alterarSenha } = useAuth();
+  const { avisar } = useEscola();
+  const emailMascarado = mascararEmail(usuario?.email ?? session?.user.email ?? '');
 
-  const [envio, setEnvio] = useState<Envio | null>(null);
+  const [enviado, setEnviado] = useState(false);
+  const [enviando, setEnviando] = useState(false);
+  const [erroEnvio, setErroEnvio] = useState<string | null>(null);
   const [espera, setEspera] = useState(0);
+
   const [codigo, setCodigo] = useState('');
+  const [conferindo, setConferindo] = useState(false);
   const [erroCodigo, setErroCodigo] = useState<string | null>(null);
   const [confirmado, setConfirmado] = useState(false);
 
   const [atual, setAtual] = useState('');
   const [nova, setNova] = useState('');
   const [confirmacao, setConfirmacao] = useState('');
-  const [atualIncorreta, setAtualIncorreta] = useState(false);
+  const [erroAtual, setErroAtual] = useState<string | null>(null);
+  const [erroNova, setErroNova] = useState<string | null>(null);
+  const [erroGeral, setErroGeral] = useState<string | null>(null);
+  const [salvando, setSalvando] = useState(false);
   const [tentouSalvar, setTentouSalvar] = useState(false);
 
   // Contagem regressiva para liberar o reenvio do código.
@@ -50,54 +53,69 @@ export default function AlterarSenhaScreen() {
     return () => clearTimeout(t);
   }, [espera]);
 
-  const enviarCodigo = () => {
-    // TODO(backend): supabase.auth.reauthenticate() envia o código ao e-mail do usuário logado.
-    setEnvio({ codigo: gerarCodigo(), enviadoEm: Date.now(), tentativas: 0 });
+  const enviarCodigo = async () => {
+    if (enviando || espera > 0) return;
+    setEnviando(true);
+    setErroEnvio(null);
+    const r = await enviarCodigoSenha();
+    setEnviando(false);
+    if (!r.ok) {
+      setErroEnvio(r.erro);
+      return;
+    }
+    setEnviado(true);
     setEspera(REENVIO_SEGUNDOS);
     setCodigo('');
     setErroCodigo(null);
   };
 
-  const confirmarCodigo = () => {
-    if (!envio) return;
-    if (Date.now() - envio.enviadoEm > CODIGO_VALIDADE_MS) {
-      setEnvio(null);
-      setEspera(0);
-      setErroCodigo('O código venceu. Peça um novo código.');
-      return;
-    }
-    if (codigo === envio.codigo) {
+  /** O código não vale mais (vencido, bloqueado ou recusado na troca): volta para a etapa 1. */
+  const pedirOutroCodigo = (mensagem: string) => {
+    setEnviado(false);
+    setConfirmado(false);
+    setCodigo('');
+    setErroCodigo(mensagem);
+  };
+
+  const confirmarCodigo = async () => {
+    if (!enviado || conferindo) return;
+    setConferindo(true);
+    const r = await conferirCodigoSenha(codigo);
+    setConferindo(false);
+    if (r.ok) {
       setConfirmado(true);
       setErroCodigo(null);
       return;
     }
-    const tentativas = envio.tentativas + 1;
-    if (tentativas >= MAX_TENTATIVAS_CODIGO) {
-      setEnvio(null);
-      setEspera(0);
-      setCodigo('');
-      setErroCodigo('Muitas tentativas erradas. Peça um novo código.');
-    } else {
-      const restam = MAX_TENTATIVAS_CODIGO - tentativas;
-      setEnvio({ ...envio, tentativas });
-      setErroCodigo(`Código incorreto. ${restam === 1 ? 'Resta 1 tentativa' : `Restam ${restam} tentativas`}.`);
-    }
+    if ('pedirOutro' in r && r.pedirOutro) pedirOutroCodigo(r.erro);
+    else setErroCodigo(r.erro);
   };
 
   const novaOk = novaSenhaValida(nova, atual);
   const confirmacaoOk = confirmacao.length > 0 && confirmacao === nova;
-  const alterado = envio !== null || confirmado || atual !== '' || nova !== '' || confirmacao !== '';
+  const alterado = enviado || confirmado || atual !== '' || nova !== '' || confirmacao !== '';
 
-  const salvar = () => {
+  const salvar = async () => {
     setTentouSalvar(true);
-    if (!confirmado) return;
-    const atualOk = senhaConfere(atual);
-    setAtualIncorreta(!atualOk);
-    if (!atualOk || !novaOk || !confirmacaoOk) return;
-    // TODO(backend): supabase.auth.updateUser({ password: nova, nonce: codigo }).
-    alterarSenha(nova);
-    avisar('perfil', 'Senha alterada com sucesso.');
-    sairDoFormulario('/perfil');
+    setErroGeral(null);
+    if (!confirmado || salvando) return;
+    if (!atual) {
+      setErroAtual('Informe a senha atual.');
+      return;
+    }
+    if (!novaOk || !confirmacaoOk) return;
+    setSalvando(true);
+    const r = await alterarSenha({ atual, nova, codigo });
+    setSalvando(false);
+    if (r.ok) {
+      avisar('perfil', 'Senha alterada com sucesso.');
+      sairDoFormulario('/perfil');
+      return;
+    }
+    if (r.campo === 'atual') setErroAtual(r.erro);
+    else if (r.campo === 'nova') setErroNova(r.erro);
+    else if (r.campo === 'codigo') pedirOutroCodigo(r.erro);
+    else setErroGeral(r.erro);
   };
 
   const campoSenha = {
@@ -111,48 +129,53 @@ export default function AlterarSenhaScreen() {
     placeholder: '●●●●●●●●',
   };
 
+  const rotuloEnvio = enviando
+    ? 'Enviando…'
+    : espera > 0
+      ? `${enviado ? 'Reenviar' : 'Enviar novo'} código em ${espera} s`
+      : enviado
+        ? 'Reenviar código'
+        : erroCodigo
+          ? 'Enviar novo código'
+          : 'Enviar código';
+
   return (
     <FormScreen
       title="Alterar senha"
       subtitle="Confirmação por código no e-mail"
       fallbackHref="/perfil"
-      dirty={alterado}
+      dirty={alterado && !salvando}
       footer={
         <PrimaryButton
-          title="Alterar senha"
+          title={salvando ? 'Salvando…' : 'Alterar senha'}
           width={240}
           height={48}
           onPress={salvar}
-          disabled={!confirmado}
+          disabled={!confirmado || salvando}
           labelStyle={formFieldStyles.saveLabel}
         />
       }
     >
-      <FormStep numero={1} titulo="Código no e-mail" concluida={envio !== null || confirmado}>
+      <FormStep numero={1} titulo="Código no e-mail" concluida={enviado || confirmado}>
         {confirmado ? (
           <Linha icon="email-check-outline" cor={colors.presence} texto={`E-mail ${emailMascarado} confirmado.`} />
-        ) : envio ? (
+        ) : enviado ? (
           <>
             <Text style={styles.texto}>
               Enviamos um código de {CODIGO_DIGITOS} dígitos para <Text style={styles.destaque}>{emailMascarado}</Text>.
-              Ele vale por {CODIGO_VALIDADE_MS / 60000} minutos.
+              Ele vale por {CODIGO_VALIDADE_MS / 60000} minutos. Não chegou? Veja também a caixa de spam.
             </Text>
-            <View style={styles.demo} accessibilityLabel={`Demonstração: o código é ${envio.codigo}`}>
-              <Icon source="flask-outline" size={18} color={colors.primary} />
-              <Text style={styles.demoTexto}>
-                Demonstração (sem backend): o código é <Text style={styles.demoCodigo}>{envio.codigo}</Text>
-              </Text>
-            </View>
             <Button
               mode="text"
               icon="email-sync-outline"
               onPress={enviarCodigo}
-              disabled={espera > 0}
+              disabled={espera > 0 || enviando}
+              loading={enviando}
               textColor={colors.primary}
               labelStyle={styles.botaoLabel}
               style={styles.reenviar}
             >
-              {espera > 0 ? `Reenviar código em ${espera} s` : 'Reenviar código'}
+              {rotuloEnvio}
             </Button>
           </>
         ) : (
@@ -165,21 +188,28 @@ export default function AlterarSenhaScreen() {
               mode="outlined"
               icon="email-fast-outline"
               onPress={enviarCodigo}
+              disabled={espera > 0 || enviando}
+              loading={enviando}
               textColor={colors.primary}
               style={styles.botao}
               labelStyle={styles.botaoLabel}
             >
-              Enviar código
+              {rotuloEnvio}
             </Button>
           </>
         )}
+        {erroEnvio ? (
+          <HelperText type="error" visible style={formFieldStyles.helper}>
+            {erroEnvio}
+          </HelperText>
+        ) : null}
       </FormStep>
 
       <FormStep
         numero={2}
         titulo="Confirmar código"
         concluida={confirmado}
-        bloqueada={!envio && !confirmado}
+        bloqueada={!enviado && !confirmado}
         mensagemBloqueio={erroCodigo ?? 'Peça o código no e-mail para liberar esta etapa.'}
       >
         {confirmado ? (
@@ -202,6 +232,7 @@ export default function AlterarSenhaScreen() {
               height={52}
               inputTextStyle={styles.codigo}
               error={!!erroCodigo}
+              editable={!conferindo}
             />
             {erroCodigo ? (
               <HelperText type="error" visible style={formFieldStyles.helper}>
@@ -211,13 +242,14 @@ export default function AlterarSenhaScreen() {
             <Button
               mode="contained"
               onPress={confirmarCodigo}
-              disabled={codigo.length < CODIGO_DIGITOS}
+              disabled={codigo.length < CODIGO_DIGITOS || conferindo}
+              loading={conferindo}
               buttonColor={colors.primary}
               textColor={colors.white}
               style={styles.botao}
               labelStyle={styles.botaoLabel}
             >
-              Confirmar código
+              {conferindo ? 'Conferindo…' : 'Confirmar código'}
             </Button>
           </>
         )}
@@ -226,7 +258,7 @@ export default function AlterarSenhaScreen() {
       <FormStep
         numero={3}
         titulo="Nova senha"
-        concluida={confirmado && novaOk && confirmacaoOk}
+        concluida={confirmado && !!atual && novaOk && confirmacaoOk}
         bloqueada={!confirmado}
         mensagemBloqueio="Confirme o código enviado ao e-mail para liberar a troca de senha."
       >
@@ -236,14 +268,15 @@ export default function AlterarSenhaScreen() {
           value={atual}
           onChangeText={(v) => {
             setAtual(v);
-            setAtualIncorreta(false);
+            setErroAtual(null);
           }}
           autoComplete="current-password"
-          error={atualIncorreta}
+          error={!!erroAtual}
+          editable={!salvando}
         />
-        {atualIncorreta ? (
+        {erroAtual ? (
           <HelperText type="error" visible style={formFieldStyles.helper}>
-            Senha atual incorreta.
+            {erroAtual}
           </HelperText>
         ) : null}
 
@@ -251,9 +284,13 @@ export default function AlterarSenhaScreen() {
           {...campoSenha}
           label="Nova senha"
           value={nova}
-          onChangeText={setNova}
+          onChangeText={(v) => {
+            setNova(v);
+            setErroNova(null);
+          }}
           autoComplete="new-password"
-          error={tentouSalvar && !novaOk}
+          error={(tentouSalvar && !novaOk) || !!erroNova}
+          editable={!salvando}
         />
         <View style={styles.requisitos}>
           {REQUISITOS_SENHA.map((r) => {
@@ -270,6 +307,11 @@ export default function AlterarSenhaScreen() {
             );
           })}
         </View>
+        {erroNova ? (
+          <HelperText type="error" visible style={formFieldStyles.helper}>
+            {erroNova}
+          </HelperText>
+        ) : null}
 
         <FormField
           {...campoSenha}
@@ -278,10 +320,16 @@ export default function AlterarSenhaScreen() {
           onChangeText={setConfirmacao}
           autoComplete="new-password"
           error={confirmacao.length > 0 && !confirmacaoOk}
+          editable={!salvando}
         />
         {(confirmacao.length > 0 || tentouSalvar) && !confirmacaoOk ? (
           <HelperText type="error" visible style={formFieldStyles.helper}>
             {confirmacao.length === 0 ? 'Repita a nova senha.' : 'As senhas não coincidem.'}
+          </HelperText>
+        ) : null}
+        {erroGeral ? (
+          <HelperText type="error" visible style={formFieldStyles.helper}>
+            {erroGeral}
           </HelperText>
         ) : null}
       </FormStep>
@@ -314,25 +362,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  demo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    padding: 12,
-    borderRadius: 14,
-    backgroundColor: colors.navActive,
-  },
-  demoTexto: {
-    flex: 1,
-    fontFamily: fonts.interRegular,
-    fontSize: 12,
-    lineHeight: 17,
-    color: colors.primary,
-  },
-  demoCodigo: {
-    fontFamily: fonts.interSemiBold,
-    letterSpacing: 2,
   },
   botao: {
     alignSelf: 'center',

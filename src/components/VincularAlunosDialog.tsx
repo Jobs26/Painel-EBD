@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { ScrollView, StyleSheet } from 'react-native';
-import { Button, Dialog, Portal } from 'react-native-paper';
+import { StyleSheet } from 'react-native';
+import { Button, Dialog, HelperText, Portal } from 'react-native-paper';
 
 import { AlunoSelector } from '@/components/AlunoSelector';
-import type { Turma } from '@/data/mock';
+import { DialogComTeclado } from '@/components/DialogComTeclado';
+import { RolagemComTeclado } from '@/components/RolagemComTeclado';
+import type { Turma } from '@/data/turmas';
 import { useEscola } from '@/data/EscolaContext';
 import { colors, fonts } from '@/theme';
 
@@ -17,10 +19,10 @@ type VincularAlunosDialogProps = {
 export function VincularAlunosDialog({ turma, onDismiss, onSaved }: VincularAlunosDialogProps) {
   return (
     <Portal>
-      <Dialog visible={!!turma} onDismiss={onDismiss} style={styles.dialog}>
+      <DialogComTeclado visible={!!turma} onDismiss={onDismiss} style={styles.dialog}>
         {/* `key` recria o conteúdo a cada turma aberta, reiniciando a seleção. */}
         {turma ? <Conteudo key={turma.id} turma={turma} onDismiss={onDismiss} onSaved={onSaved} /> : null}
-      </Dialog>
+      </DialogComTeclado>
     </Portal>
   );
 }
@@ -32,8 +34,16 @@ function Conteudo({ turma, onDismiss, onSaved }: VincularAlunosDialogProps & { t
     alunos.filter((a) => a.ativo && a.turmaId === turma.id).map((a) => a.id),
   );
 
-  const salvar = () => {
-    definirAlunos(turma.id, selecionados);
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+
+  const salvar = async () => {
+    if (salvando) return;
+    setSalvando(true);
+    setErro(null);
+    const resultado = await definirAlunos(turma.id, selecionados);
+    setSalvando(false);
+    if (!resultado.ok) return setErro(resultado.erro);
     onSaved(selecionados.length);
   };
 
@@ -41,16 +51,23 @@ function Conteudo({ turma, onDismiss, onSaved }: VincularAlunosDialogProps & { t
     <>
       <Dialog.Title style={styles.title}>Vincular alunos · {turma.nome}</Dialog.Title>
       <Dialog.ScrollArea style={styles.scrollArea}>
-        <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+        <RolagemComTeclado ajustarAoConteudo margem={8} contentContainerStyle={styles.scrollContent}>
           <AlunoSelector turmaId={turma.id} selecionados={selecionados} onChange={setSelecionados} />
-        </ScrollView>
+        </RolagemComTeclado>
       </Dialog.ScrollArea>
+      {erro ? (
+        <HelperText type="error" visible style={styles.erro}>
+          {erro}
+        </HelperText>
+      ) : null}
       <Dialog.Actions style={styles.actions}>
         <Button onPress={onDismiss} textColor={colors.primary} labelStyle={styles.buttonLabel}>
           Cancelar
         </Button>
         <Button
           mode="contained"
+          loading={salvando}
+          disabled={salvando}
           onPress={salvar}
           buttonColor={colors.primary}
           textColor={colors.white}
@@ -65,8 +82,8 @@ function Conteudo({ turma, onDismiss, onSaved }: VincularAlunosDialogProps & { t
 }
 
 const styles = StyleSheet.create({
+  // A altura máxima vem do DialogComTeclado (espaço livre da tela, acima do teclado).
   dialog: {
-    maxHeight: '85%',
     borderRadius: 28,
     backgroundColor: colors.background,
   },
@@ -83,6 +100,9 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingHorizontal: 20,
     paddingVertical: 12,
+  },
+  erro: {
+    paddingHorizontal: 20,
   },
   actions: {
     gap: 8,

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { StyleSheet } from 'react-native';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { HelperText, Text } from 'react-native-paper';
 
 import EyePassIcon from '@assets/icons/eye-pass-login.svg';
@@ -17,10 +17,23 @@ const logo = require('@assets/images/logo-ebd.png');
 /** Login com e-mail e senha (Supabase Auth). Regras em `src/data/auth.ts`. */
 export default function LoginScreen() {
   const { entrar } = useAuth();
-  const [email, setEmail] = useState('');
+  // Vindo da redefinição de senha: e-mail já preenchido e aviso de sucesso.
+  const params = useLocalSearchParams<{ email?: string; senhaRedefinida?: string }>();
+  const [email, setEmail] = useState(params.email ?? '');
   const [senha, setSenha] = useState('');
   const [erro, setErro] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
+  const [emailAnterior, setEmailAnterior] = useState(params.email);
+  // A tela de login pode já existir na pilha: atualiza o e-mail quando o parâmetro muda.
+  if (params.email !== emailAnterior) {
+    setEmailAnterior(params.email);
+    if (params.email) {
+      setEmail(params.email);
+      setSenha('');
+      setErro(null);
+    }
+  }
+  const senhaRedefinida = params.senhaRedefinida === '1' && !erro;
 
   // Deu certo → a sessão muda e o layout raiz leva para a Home.
   const handleLogin = async () => {
@@ -82,6 +95,10 @@ export default function LoginScreen() {
         <HelperText type="error" visible style={styles.erro} accessibilityLiveRegion="polite">
           {erro}
         </HelperText>
+      ) : senhaRedefinida ? (
+        <HelperText type="info" visible style={[styles.erro, styles.sucesso]} accessibilityLiveRegion="polite">
+          Senha redefinida. Entre com a nova senha.
+        </HelperText>
       ) : null}
 
       <PrimaryButton
@@ -91,7 +108,7 @@ export default function LoginScreen() {
         onPress={handleLogin}
         loading={enviando}
         disabled={enviando}
-        style={erro ? styles.buttonComErro : styles.button}
+        style={erro || senhaRedefinida ? styles.buttonComErro : styles.button}
       />
 
       <Text
@@ -133,6 +150,9 @@ const styles = StyleSheet.create({
   erro: {
     marginTop: 6,
     textAlign: 'center',
+  },
+  sucesso: {
+    color: colors.presence,
   },
   forgot: {
     marginTop: 21,

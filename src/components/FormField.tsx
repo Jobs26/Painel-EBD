@@ -1,9 +1,10 @@
-import type { FC } from 'react';
-import { useState } from 'react';
+import type { ComponentRef, FC } from 'react';
+import { useRef, useState } from 'react';
 import { StyleSheet, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { Text, TextInput, type TextInputProps } from 'react-native-paper';
 import type { SvgProps } from 'react-native-svg';
 
+import { useRevelarCampo } from '@/components/RolagemComTeclado';
 import { colors, fonts } from '@/theme';
 
 type FormFieldProps = Omit<TextInputProps, 'mode' | 'label' | 'style' | 'right'> & {
@@ -38,9 +39,13 @@ export function FormField({
   eyeIcon: EyeIcon,
   containerStyle,
   placeholderTextColor = colors.placeholder,
+  onFocus,
   ...inputProps
 }: FormFieldProps) {
   const [hidden, setHidden] = useState(password);
+  // Bloco inteiro (rótulo + campo): é ele que precisa ficar acima do teclado.
+  const blocoRef = useRef<ComponentRef<typeof View>>(null);
+  const revelarCampo = useRevelarCampo();
 
   const right = password ? (
     <TextInput.Icon
@@ -50,23 +55,25 @@ export function FormField({
       icon={hidden && EyeIcon ? () => <EyeIcon /> : 'eye-outline'}
     />
   ) : undefined;
+  const somenteLeitura = inputProps.editable === false;
 
   return (
-    <View style={containerStyle}>
+    <View ref={blocoRef} style={containerStyle} collapsable={false}>
       <Text style={[styles.label, { paddingLeft: labelPaddingLeft, marginBottom: labelGap }, labelStyle]}>
         {label}
       </Text>
+      {/* Padrão dos campos (ver `fieldBackground` em src/theme/colors.ts): fundo claro, borda suave, foco azul. */}
       <TextInput
         mode="outlined"
         accessibilityLabel={label}
         secureTextEntry={hidden}
         autoCapitalize={password ? 'none' : inputProps.autoCapitalize}
         placeholderTextColor={placeholderTextColor}
-        textColor={colors.textPrimary}
-        outlineColor="transparent"
+        textColor={somenteLeitura ? colors.subtext : colors.textPrimary}
+        outlineColor={colors.fieldBorder}
         activeOutlineColor={colors.primary}
         outlineStyle={styles.outline}
-        style={[styles.input, { height }]}
+        style={[styles.input, somenteLeitura && styles.inputSomenteLeitura, { height }]}
         contentStyle={[
           styles.content,
           { paddingLeft: inputPaddingLeft },
@@ -75,6 +82,10 @@ export function FormField({
         ]}
         right={right}
         {...inputProps}
+        onFocus={(e) => {
+          onFocus?.(e);
+          revelarCampo(blocoRef.current);
+        }}
       />
     </View>
   );
@@ -87,10 +98,13 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
   },
   input: {
-    backgroundColor: colors.inputBackground,
+    backgroundColor: colors.fieldBackground,
+  },
+  inputSomenteLeitura: {
+    backgroundColor: colors.fieldDisabled,
   },
   outline: {
-    borderRadius: 18,
+    borderRadius: 14,
   },
   content: {
     fontFamily: fonts.nunitoRegular,

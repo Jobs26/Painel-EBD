@@ -18,7 +18,9 @@ const SEM_DADOS: Usuario = { nome: '', email: '', telefone: '', nascimento: '' }
 /** Perfil do usuário logado: dados cadastrais, segurança (senha) e sair. */
 export default function PerfilScreen() {
   const insets = useSafeAreaInsets();
-  const { aviso, limparAviso } = useEscola();
+  const { aviso, limparAviso, faixas, tiposDespesa } = useEscola();
+  const faixasAtivas = faixas.filter((f) => f.ativa).length;
+  const tiposAtivos = tiposDespesa.filter((t) => t.ativo).length;
   const { usuario: perfil, sair } = useAuth();
   const usuario = perfil ?? SEM_DADOS;
   const [confirmarSaida, setConfirmarSaida] = useState(false);
@@ -89,6 +91,44 @@ export default function PerfilScreen() {
               </View>
             </View>
           ))}
+        </View>
+
+        <Text style={[styles.secaoTitulo, styles.secaoSolta]}>Cadastros especiais</Text>
+        <View style={styles.card}>
+          <Pressable
+            onPress={() => router.push('/perfil/faixas')}
+            accessibilityRole="button"
+            accessibilityLabel="Faixas etárias"
+            style={({ pressed }) => [styles.linha, pressed && styles.pressed]}
+          >
+            <View style={styles.icone}>
+              <Icon source="account-group-outline" size={20} color={colors.primary} />
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.acao}>Faixas etárias</Text>
+              <Text style={styles.linhaLabel}>
+                {faixasAtivas === 1 ? '1 faixa ativa' : `${faixasAtivas} faixas ativas`} · usadas nas turmas
+              </Text>
+            </View>
+            <Icon source="chevron-right" size={22} color={colors.subtext} />
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/perfil/tipos-despesa')}
+            accessibilityRole="button"
+            accessibilityLabel="Tipos de despesa"
+            style={({ pressed }) => [styles.linha, styles.ultima, pressed && styles.pressed]}
+          >
+            <View style={styles.icone}>
+              <Icon source="tag-multiple-outline" size={20} color={colors.primary} />
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.acao}>Tipos de despesa</Text>
+              <Text style={styles.linhaLabel}>
+                {tiposAtivos === 1 ? '1 tipo ativo' : `${tiposAtivos} tipos ativos`} · usados nos gastos
+              </Text>
+            </View>
+            <Icon source="chevron-right" size={22} color={colors.subtext} />
+          </Pressable>
         </View>
 
         <Text style={[styles.secaoTitulo, styles.secaoSolta]}>Segurança</Text>

@@ -1,6 +1,6 @@
 import { StyleSheet, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Button, Text } from 'react-native-paper';
+import { ActivityIndicator, Button, Text } from 'react-native-paper';
 
 import { TurmaForm } from '@/components/TurmaForm';
 import { useEscola } from '@/data/EscolaContext';
@@ -8,8 +8,16 @@ import { colors, fonts } from '@/theme';
 
 export default function EditarTurmaScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { turmas } = useEscola();
+  const { turmas, carregandoCadastros } = useEscola();
   const turma = turmas.find((t) => t.id === id);
+
+  if (!turma && carregandoCadastros) {
+    return (
+      <View style={styles.notFound}>
+        <ActivityIndicator color={colors.primary} accessibilityLabel="Carregando turma" />
+      </View>
+    );
+  }
 
   if (!turma) {
     return (

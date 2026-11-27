@@ -13,6 +13,11 @@ type FilterChipsProps<T extends string> = {
   layout?: 'scroll' | 'wrap';
   accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
+  /**
+   * `scroll`: quantas opções do início ficam FIXAS à esquerda, fora da rolagem (ex.: "Todos",
+   * "Sem turma"), para nunca sumirem quando a linha é rolada.
+   */
+  fixas?: number;
 };
 
 /** Grupo de "pílulas" de seleção única (filtro por faixa etária, período...). */
@@ -23,6 +28,7 @@ export function FilterChips<T extends string>({
   layout = 'scroll',
   accessibilityLabel,
   style,
+  fixas = 0,
 }: FilterChipsProps<T>) {
   const chips = options.map((option) => {
     const selected = option.value === value;
@@ -56,6 +62,25 @@ export function FilterChips<T extends string>({
     );
   }
 
+  if (fixas > 0) {
+    const rolaveis = chips.slice(fixas);
+    return (
+      <View accessibilityRole="radiogroup" accessibilityLabel={accessibilityLabel} style={[styles.linha, style]}>
+        {chips.slice(0, fixas)}
+        {rolaveis.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.rolagem}
+            contentContainerStyle={styles.row}
+          >
+            {rolaveis}
+          </ScrollView>
+        ) : null}
+      </View>
+    );
+  }
+
   return (
     <ScrollView
       horizontal
@@ -74,6 +99,15 @@ const styles = StyleSheet.create({
   row: {
     gap: 8,
     paddingVertical: 2,
+  },
+  linha: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 2,
+  },
+  rolagem: {
+    flex: 1,
   },
   wrap: {
     flexDirection: 'row',

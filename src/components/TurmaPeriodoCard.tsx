@@ -8,15 +8,15 @@ import { percentualPresenca, somar, type Lancamento, type TurmaRelatorio } from 
 import { colors, fonts } from '@/theme';
 import { formatBRL } from '@/utils/currency';
 
-type TurmaTrimestreCardProps = {
+type TurmaPeriodoCardProps = {
   turma: TurmaRelatorio;
-  /** Lançamentos da turma no trimestre, do domingo mais recente para o mais antigo. */
+  /** Lançamentos da turma no período de aulas, da aula mais recente para a mais antiga. */
   lancamentos: Lancamento[];
-  totalDomingos: number;
+  totalAulas: number;
 };
 
-/** Visão "por turma": somas do trimestre, presença média e ofertas da turma. */
-export function TurmaTrimestreCard({ turma, lancamentos, totalDomingos }: TurmaTrimestreCardProps) {
+/** Visão "por turma": somas do período, presença média e ofertas da turma. */
+export function TurmaPeriodoCard({ turma, lancamentos, totalAulas }: TurmaPeriodoCardProps) {
   const totais = somar(lancamentos);
   const presenca = percentualPresenca(lancamentos);
 
@@ -31,7 +31,7 @@ export function TurmaTrimestreCard({ turma, lancamentos, totalDomingos }: TurmaT
             {turma.nome}
           </Text>
           <Text style={styles.caption}>
-            {lancamentos.length} de {totalDomingos} domingos lançados
+            {lancamentos.length} de {totalAulas} {totalAulas === 1 ? 'aula lançada' : 'aulas lançadas'}
           </Text>
         </View>
         <Text style={styles.oferta}>{formatBRL(totais.ofertas)}</Text>
@@ -41,7 +41,7 @@ export function TurmaTrimestreCard({ turma, lancamentos, totalDomingos }: TurmaT
 
       <MetricRow
         valores={{
-          // Matriculados do domingo mais recente; os demais são somas do trimestre.
+          // Matriculados da aula mais recente; os demais são somas do período.
           matriculados: lancamentos[0]?.matriculados ?? null,
           presentes: totais.presentes,
           visitantes: totais.visitantes,

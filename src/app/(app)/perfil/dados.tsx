@@ -17,9 +17,14 @@ const SEM_DADOS: Usuario = { nome: '', email: '', telefone: '', nascimento: '' }
  * nome, nascimento e telefone. O e-mail é o login da conta e fica só para consulta.
  */
 export default function DadosCadastraisScreen() {
-  const { usuario: perfil, atualizarUsuario } = useAuth();
+  const { usuario } = useAuth();
+  // O perfil chega do Supabase depois da tela abrir: remonta o formulário com os dados.
+  return <DadosCadastraisForm key={usuario ? 'carregado' : 'carregando'} usuario={usuario ?? SEM_DADOS} />;
+}
+
+function DadosCadastraisForm({ usuario }: { usuario: Usuario }) {
+  const { atualizarUsuario } = useAuth();
   const { avisar } = useEscola();
-  const usuario = perfil ?? SEM_DADOS;
 
   const [form, setForm] = useState<Usuario>(usuario);
   const [tentouSalvar, setTentouSalvar] = useState(false);

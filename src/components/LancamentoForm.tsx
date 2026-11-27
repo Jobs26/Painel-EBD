@@ -1,29 +1,38 @@
-import { useState } from 'react';
-import { StyleSheet, View } from 'react-native';
-import { Icon, Text } from 'react-native-paper';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { Button, HelperText, Icon, Text } from 'react-native-paper';
 
 import TrainingClassIcon from '@assets/icons/training-class.svg';
+import { CampoCalendario } from '@/components/CampoCalendario';
 import { ChamadaTurma } from '@/components/ChamadaTurma';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { CounterField, MoneyField } from '@/components/CounterField';
-import { metricasDe } from '@/components/DomingoCard';
+import { DataDialog } from '@/components/DataDialog';
 import { FormScreen, formFieldStyles, sairDoFormulario } from '@/components/FormScreen';
-import { MetricRow } from '@/components/MetricRow';
+import { MetricRow, metricasDe } from '@/components/MetricRow';
 import { PrimaryButton } from '@/components/PrimaryButton';
+import { SemAulaDialog } from '@/components/SemAulaDialog';
 import { StatusPill } from '@/components/StatusPill';
 import { useEscola } from '@/data/EscolaContext';
 import {
-  bloqueioDo,
+  aulasAnterioresPendentes,
   dataNumerica,
   dataPorExtenso,
-  ehRetroativo,
-  fechamentoDe,
-  labelTrimestre,
+  diaDaSemana,
+  erroDaDataDaAula,
+  hojeIso,
+  isoDate,
+  limitesDaDataDaAula,
+  nomeDaAula,
   somar,
+  sugestaoDeDataDaAula,
   totalDe,
-  trimestreDaData,
-  turmasDoRelatorio,
+  type Aula,
   type Lancamento,
+  type LancamentoParaSalvar,
+  type LinhaDaAula,
   type Presenca,
+  type RelatorioDaAula,
 } from '@/data/relatorio';
 import { colors, fonts } from '@/theme';
 import { formatBRL } from '@/utils/currency';
@@ -47,91 +56,229 @@ const iguais = (a: Formulario, b: Formulario) =>
   a.chamada.length === b.chamada.length &&
   a.chamada.every((p, i) => p.alunoId === b.chamada[i].alunoId && p.presente === b.chamada[i].presente);
 
+/** Números do formulário. Matriculados = alunos da chamada (snapshot ou alunos ativos hoje). */
 const lancamentoDe = ({ chamada, campos }: Formulario): Lancamento => ({
   matriculados: chamada.length,
   presentes: contarPresentes(chamada),
-  chamada,
   visitantes: num(campos.visitantes),
   biblias: num(campos.biblias),
   revistas: num(campos.revistas),
   ofertas: num(campos.ofertas) / 100,
 });
 
+const formularioDaLinha = (l: LinhaDaAula): Formulario => ({
+  chamada: l.chamada.map((p) => ({ ...p })),
+  campos: l.lancado
+    ? {
+        visitantes: String(l.visitantes),
+        biblias: String(l.biblias),
+        revistas: String(l.revistas),
+        ofertas: l.ofertas > 0 ? String(Math.round(l.ofertas * 100)) : '',
+      }
+    : CAMPOS_VAZIOS,
+});
+
+/** "Aula 01", "Aulas 01 e 02", "Aulas 01, 02 e 03" (ou "5 aulas anteriores"). */
+function nomesDasAulas(lista: Aula[]): string {
+  if (lista.length === 1) return nomeDaAula(lista[0]);
+  if (lista.length > 4) return `${lista.length} aulas anteriores`;
+  const numeros = lista.map((a) => nomeDaAula(a).replace('Aula ', ''));
+  return `Aulas ${numeros.slice(0, -1).join(', ')} e ${numeros[numeros.length - 1]}`;
+}
+
 /**
- * Lançamento de um domingo: um card por turma com a chamada dos alunos (presentes),
- * visitantes, total, bíblias, revistas e ofertas. Matriculados = alunos da chamada.
- * Com o trimestre fechado, a tela vira só consulta.
+ * Lançamento de uma aula (GET/PUT /lessons/:id/reports): no topo a DATA DA AULA (obrigatória,
+ * escolhida no calendário: dentro do período, até hoje e entre as datas da aula anterior e da
+ * seguinte); depois um card por turma com a chamada (presentes), matriculados automáticos,
+ * visitantes, total, bíblias, revistas e oferta, e o Relatório Final (total do dia) somando tudo
+ * em tempo real. Período fechado = só consulta. Abrir uma aula ainda não lançada com alguma
+ * ANTERIOR pendente mostra um pop-up de aviso ("Continuar" ou "Voltar").
+ * "Não houve aula neste dia" (PATCH /lessons/:id/no-class) abre o pop-up da observação; só
+ * depois dela o "Salvar" é liberado. Aula com turmas já lançadas não pode ser marcada.
  */
-export function LancamentoForm({ data }: { data: string }) {
-  const { turmas, alunos, aulas, fechamentos, retroativosLiberados, salvarAula, avisar } = useEscola();
+export function LancamentoForm({ aulaId }: { aulaId: string }) {
+  const { carregarRelatorioDaAula } = useEscola();
+  const [relatorio, setRelatorio] = useState<RelatorioDaAula | null>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  const [tentativa, setTentativa] = useState(0);
 
-  const trimestre = trimestreDaData(data);
-  const fechamento = fechamentoDe(trimestre, fechamentos);
-  const bloqueio = bloqueioDo(trimestre, fechamentos, retroativosLiberados);
-  const somenteLeitura = !!bloqueio;
-  const retroativo = !fechamento && ehRetroativo(trimestre);
-  const linhas = turmasDoRelatorio(trimestre, turmas, fechamentos);
-  const aula = aulas.find((a) => a.data === data);
-
-  const nomeDe = (alunoId: string) => alunos.find((a) => a.id === alunoId)?.nome ?? 'Aluno removido';
-
-  /** Turma já lançada: a chamada salva. Ainda não lançada: os alunos ativos da turma hoje, sem presença. */
-  const formularioInicial = (turmaId: string): Formulario => {
-    const registro = aula?.registros[turmaId];
-    if (registro) {
-      return {
-        chamada: registro.chamada.map((p) => ({ ...p })),
-        campos: {
-          visitantes: String(registro.visitantes),
-          biblias: String(registro.biblias),
-          revistas: String(registro.revistas),
-          ofertas: registro.ofertas > 0 ? String(Math.round(registro.ofertas * 100)) : '',
-        },
-      };
-    }
-    return {
-      chamada: alunos
-        .filter((a) => a.ativo && a.turmaId === turmaId)
-        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
-        .map((a) => ({ alunoId: a.id, presente: false })),
-      campos: CAMPOS_VAZIOS,
+  useEffect(() => {
+    let ativo = true;
+    carregarRelatorioDaAula(aulaId).then((r) => {
+      if (!ativo) return;
+      if (r.ok) setRelatorio(r.dado);
+      else setErro(r.erro);
+    });
+    return () => {
+      ativo = false;
     };
-  };
+  }, [aulaId, carregarRelatorioDaAula, tentativa]);
+
+  if (!relatorio) {
+    return (
+      <FormScreen title="Lançamento da aula" fallbackHref="/relatorios" dirty={false}>
+        <View style={styles.carregando}>
+          {erro ? (
+            <>
+              <Text style={styles.vazio}>{erro}</Text>
+              <Button
+                mode="outlined"
+                onPress={() => {
+                  setErro(null);
+                  setTentativa((n) => n + 1);
+                }}
+                textColor={colors.primary}
+                style={styles.tentar}
+              >
+                Tentar de novo
+              </Button>
+            </>
+          ) : (
+            <ActivityIndicator color={colors.primary} accessibilityLabel="Carregando a aula" />
+          )}
+        </View>
+      </FormScreen>
+    );
+  }
+
+  return <FormularioDaAula relatorio={relatorio} />;
+}
+
+function FormularioDaAula({ relatorio }: { relatorio: RelatorioDaAula }) {
+  const { salvarRelatorioDaAula, definirSemAula, avisar, aulas, relatorios } = useEscola();
+  const { aula, periodo, turmas: linhas } = relatorio;
+  const somenteLeitura = periodo.status === 'fechado';
+
+  // Data da aula: obrigatória para salvar (aula planejada nasce sem data).
+  const [data, setData] = useState<string | null>(aula.data);
+  const [dialogoData, setDialogoData] = useState(false);
+  const [tentouSalvar, setTentouSalvar] = useState(false);
+  const dataMudou = data !== aula.data;
+  const limites = limitesDaDataDaAula(aula, periodo, aulas);
+  const semDiaLivre = limites.min > limites.max;
+  const erroData = tentouSalvar ? erroDaDataDaAula(data, aula, limites, periodo) : null;
+  const descricaoLimites = [
+    limites.anterior?.data ? `depois da ${nomeDaAula(limites.anterior)} (${dataNumerica(limites.anterior.data)})` : null,
+    limites.proxima?.data ? `antes da ${nomeDaAula(limites.proxima)} (${dataNumerica(limites.proxima.data)})` : null,
+  ].filter(Boolean);
+  const avisoSemDia = !semDiaLivre
+    ? null
+    : periodo.inicio > hojeIso()
+      ? `O período começa em ${dataNumerica(periodo.inicio)}: as aulas podem ser lançadas a partir dessa data.`
+      : `Não há dia livre para a ${nomeDaAula(aula)} ${descricaoLimites.join(' e ')}.`;
+
+  // Aviso ao abrir uma aula ainda não lançada com alguma ANTERIOR pendente (pode continuar).
+  const [pendentes] = useState(() =>
+    somenteLeitura || aula.semAula || linhas.some((l) => l.lancado) ? [] : aulasAnterioresPendentes(aula, aulas, relatorios),
+  );
+  const [avisoOrdem, setAvisoOrdem] = useState(pendentes.length > 0);
+
+  // "Não houve aula": a observação (motivo) fica pendente na tela até o "Salvar".
+  const semAulaInicial = aula.semAula ? (aula.observacao ?? '') : null;
+  const [semAula, setSemAula] = useState<string | null>(semAulaInicial);
+  const [dialogoSemAula, setDialogoSemAula] = useState(false);
+  const semAulaMudou = semAula !== semAulaInicial;
+  // Opção escolhida: aula com lançamentos gravados não pode ser marcada (o banco também recusa).
+  const temLancamentoGravado = linhas.some((l) => l.lancado);
 
   const [inicial] = useState<Record<string, Formulario>>(() =>
-    Object.fromEntries(linhas.map((t) => [t.id, formularioInicial(t.id)])),
+    Object.fromEntries(linhas.map((l) => [l.turmaId, formularioDaLinha(l)])),
   );
   const [formularios, setFormularios] = useState(inicial);
+  const [salvando, setSalvando] = useState(false);
+  const [erroSalvar, setErroSalvar] = useState<string | null>(null);
 
   const formularioDa = (turmaId: string) => formularios[turmaId] ?? FORMULARIO_VAZIO;
-  const alterarChamada = (turmaId: string, chamada: Presenca[]) =>
+  const alterarChamada = (turmaId: string, chamada: Presenca[]) => {
+    setErroSalvar(null);
     setFormularios((atual) => ({ ...atual, [turmaId]: { ...(atual[turmaId] ?? FORMULARIO_VAZIO), chamada } }));
-  const alterarCampo = (turmaId: string, chave: keyof Campos, valor: string) =>
+  };
+  const alterarCampo = (turmaId: string, chave: keyof Campos, valor: string) => {
+    setErroSalvar(null);
     setFormularios((atual) => {
       const f = atual[turmaId] ?? FORMULARIO_VAZIO;
       return { ...atual, [turmaId]: { ...f, campos: { ...f.campos, [chave]: valor } } };
     });
+  };
 
-  const alterado = linhas.some((t) => !iguais(formularioDa(t.id), inicial[t.id] ?? FORMULARIO_VAZIO));
-  const lancadas = linhas.filter((t) => preenchido(formularioDa(t.id)));
-  const totais = somar(lancadas.map((t) => lancamentoDe(formularioDa(t.id))));
+  const mudadas = linhas.filter((l) => !iguais(formularioDa(l.turmaId), inicial[l.turmaId] ?? FORMULARIO_VAZIO));
+  // Dia sem aula: só a observação conta (os campos das turmas ficam escondidos).
+  const alterado = dataMudou || (semAula !== null ? semAulaMudou : semAulaMudou || mudadas.length > 0);
+  const lancadas = linhas.filter((l) => preenchido(formularioDa(l.turmaId)));
+  const totais = somar(lancadas.map((l) => lancamentoDe(formularioDa(l.turmaId))));
 
-  const salvar = () => {
-    if (somenteLeitura) return;
-    salvarAula(
-      data,
-      Object.fromEntries(
-        linhas.map((t) => {
-          const f = formularioDa(t.id);
-          return [t.id, preenchido(f) ? lancamentoDe(f) : null];
-        }),
-      ),
-    );
+  const salvar = async () => {
+    if (somenteLeitura || salvando || !alterado) return;
+    setErroSalvar(null);
+    setTentouSalvar(true);
+    // A data da aula é obrigatória (e precisa respeitar o período e a ordem das aulas).
+    const problemaData = erroDaDataDaAula(data, aula, limites, periodo);
+    if (problemaData || !data) {
+      // O campo fica no topo da tela: o aviso do rodapé diz onde corrigir.
+      setErroSalvar(`${problemaData ?? 'Informe a data da aula.'} Veja o campo “Data da aula”, no topo.`);
+      return;
+    }
+
+    if (semAula !== null) {
+      setSalvando(true);
+      const r = await definirSemAula(aula.id, semAula, data);
+      setSalvando(false);
+      if (!r.ok) {
+        setErroSalvar(r.erro);
+        return;
+      }
+      avisar('relatorios', `${nomeDaAula(aula)} (${dataNumerica(data)}): registrado que não houve aula.`);
+      sairDoFormulario('/relatorios');
+      return;
+    }
+
+    // Voltou a ter aula: primeiro desfaz o "não houve aula", depois grava as turmas.
+    if (semAulaMudou) {
+      setSalvando(true);
+      const r = await definirSemAula(aula.id, null);
+      setSalvando(false);
+      if (!r.ok) {
+        setErroSalvar(r.erro);
+        return;
+      }
+      if (mudadas.length === 0 && !dataMudou) {
+        avisar('relatorios', `${nomeDaAula(aula)}: o dia voltou a aceitar lançamentos.`);
+        sairDoFormulario('/relatorios');
+        return;
+      }
+    }
+
+    const lista: LancamentoParaSalvar[] = mudadas.flatMap((l): LancamentoParaSalvar[] => {
+      const f = formularioDa(l.turmaId);
+      if (!preenchido(f)) return l.lancado ? [{ turmaId: l.turmaId, remover: true }] : [];
+      const n = lancamentoDe(f);
+      return [
+        {
+          turmaId: l.turmaId,
+          presentes: f.chamada.filter((p) => p.presente).map((p) => p.alunoId),
+          visitantes: n.visitantes,
+          biblias: n.biblias,
+          revistas: n.revistas,
+          ofertas: n.ofertas,
+        },
+      ];
+    });
+    setSalvando(true);
+    const r = await salvarRelatorioDaAula(aula.id, data, lista);
+    setSalvando(false);
+    if (!r.ok) {
+      setErroSalvar(r.erro);
+      return;
+    }
+    const gravadas = r.dado.relatorios.length;
+    const quando = `${nomeDaAula(aula)} (${dataNumerica(data)})`;
     avisar(
       'relatorios',
-      lancadas.length === 0
-        ? `Lançamento de ${dataPorExtenso(data)} removido.`
-        : `Domingo, ${dataPorExtenso(data)} salvo (${lancadas.length} de ${linhas.length} turmas).`,
+      gravadas > 0
+        ? `${quando} salva (${gravadas} de ${r.dado.turmas.length} turmas).`
+        : linhas.some((l) => l.lancado)
+          ? `${quando}: lançamentos removidos.`
+          : `${quando}: data salva, nenhuma turma lançada ainda.`,
     );
     sairDoFormulario('/relatorios');
   };
@@ -143,112 +290,212 @@ export function LancamentoForm({ data }: { data: string }) {
 
   return (
     <FormScreen
-      title={`Domingo, ${dataPorExtenso(data)}`}
-      subtitle={`${labelTrimestre(trimestre)} · ${
-        fechamento ? 'fechado' : retroativo ? (somenteLeitura ? 'retroativo bloqueado' : 'retroativo') : 'aberto'
-      }`}
+      title={`${nomeDaAula(aula)} · ${data ? dataPorExtenso(data) : 'sem data'}`}
+      subtitle={`${periodo.nome} · ${somenteLeitura ? 'fechado' : 'em aberto'}`}
       fallbackHref="/relatorios"
-      dirty={alterado}
+      dirty={alterado && !salvando}
       footer={
         somenteLeitura ? undefined : (
-          <PrimaryButton
-            title="Salvar lançamento"
-            width={260}
-            height={48}
-            onPress={salvar}
-            disabled={!alterado}
-            labelStyle={formFieldStyles.saveLabel}
-          />
+          <View style={styles.rodape}>
+            {erroSalvar ? (
+              <HelperText type="error" visible style={[formFieldStyles.helper, styles.erroSalvar]}>
+                {erroSalvar}
+              </HelperText>
+            ) : null}
+            <PrimaryButton
+              title={salvando ? 'Salvando…' : semAula !== null ? 'Salvar sem aula' : 'Salvar lançamento'}
+              width={260}
+              height={48}
+              onPress={salvar}
+              disabled={!alterado || salvando}
+              labelStyle={formFieldStyles.saveLabel}
+            />
+          </View>
         )
       }
     >
-      {fechamento ? (
+      {somenteLeitura ? (
         <View style={styles.aviso}>
           <Icon source="lock-outline" size={20} color={colors.primary} />
           <Text style={styles.avisoTexto}>
-            Trimestre fechado em {dataNumerica(fechamento.fechadoEm)}. Os dados podem ser consultados, mas não
-            alterados.
+            Período fechado
+            {periodo.fechadoEm ? ` em ${dataNumerica(isoDate(new Date(periodo.fechadoEm)))}` : ''}. Os dados podem
+            ser consultados, mas não alterados.
           </Text>
         </View>
-      ) : bloqueio === 'retroativo' ? (
-        <View style={styles.aviso}>
-          <Icon source="history" size={20} color={colors.primary} />
-          <Text style={styles.avisoTexto}>
-            Este domingo é de um trimestre anterior ao atual. Para lançar ou alterar, toque em “Lançamentos
-            retroativos” no topo da tela de relatórios.
-          </Text>
-        </View>
-      ) : (
+      ) : semAula === null ? (
         <View style={styles.aviso}>
           <Icon source="information-outline" size={20} color={colors.primary} />
           <Text style={styles.avisoTexto}>
-            Marque os alunos presentes e preencha os demais campos. Campos vazios contam como zero; turma sem nada
-            marcado fica como pendente.
+            Matriculados = alunos ativos da turma (fica guardado no primeiro lançamento). Marque os presentes e preencha
+            os demais campos; vazio conta como zero e turma sem nada marcado fica pendente.
           </Text>
         </View>
-      )}
-
-      <View style={styles.resumo}>
-        <View style={styles.resumoHeader}>
-          <Text style={styles.resumoTitulo}>Total do domingo</Text>
-          <Text style={styles.resumoOferta}>{formatBRL(totais.ofertas)}</Text>
-        </View>
-        <Text style={styles.resumoCaption}>
-          {lancadas.length} de {linhas.length} turmas preenchidas
-        </Text>
-        <MetricRow valores={metricasDe(totais)} destaque />
-      </View>
-
-      {linhas.length === 0 ? (
-        <Text style={styles.vazio}>Nenhuma turma ativa. Cadastre turmas na aba Turmas.</Text>
       ) : null}
 
-      {linhas.map((turma) => {
-        const f = formularioDa(turma.id);
-        const lancada = preenchido(f);
-        const presentes = contarPresentes(f.chamada);
+      {/* Data da aula: obrigatória, acima dos cards das turmas. */}
+      <View style={styles.dataCard}>
+        <CampoCalendario
+          label="Data da aula *"
+          valor={data ? dataNumerica(data) : null}
+          detalhe={data ? diaDaSemana(data) : undefined}
+          placeholder="Escolher no calendário"
+          onPress={() => setDialogoData(true)}
+          error={!!erroData}
+          disabled={somenteLeitura || salvando || (semDiaLivre && !data)}
+        />
+        {erroData ? (
+          <HelperText type="error" visible style={styles.dataAjuda}>
+            {erroData}
+          </HelperText>
+        ) : avisoSemDia && !somenteLeitura ? (
+          <Text style={styles.dataDica}>{avisoSemDia}</Text>
+        ) : !somenteLeitura && !data ? (
+          <Text style={styles.dataDica}>
+            {`Obrigatória para salvar. Dentro do período (${dataNumerica(periodo.inicio)} a ${dataNumerica(periodo.fim)})${
+              descricaoLimites.length > 0 ? `, ${descricaoLimites.join(' e ')}` : ''
+            }.`}
+          </Text>
+        ) : null}
+      </View>
 
-        return (
-          <View key={turma.id} style={styles.card}>
-            <View style={styles.cardHeader}>
-              <View style={styles.icon}>
-                <TrainingClassIcon />
-              </View>
-              <View style={styles.flex}>
-                <Text style={styles.turma} numberOfLines={1}>
-                  {turma.nome}
-                </Text>
-                <Text style={styles.caption}>
-                  {f.chamada.length} {f.chamada.length === 1 ? 'matriculado' : 'matriculados'}
-                </Text>
-              </View>
-              {lancada ? (
-                <StatusPill tone="ok" icon="check" label="Lançada" />
-              ) : (
-                <StatusPill tone={somenteLeitura ? 'muted' : 'warn'} label="Pendente" />
-              )}
+      {semAula !== null ? (
+        <View style={styles.semAula} accessible={somenteLeitura} accessibilityLabel={`Não houve aula. Motivo: ${semAula}`}>
+          <View style={styles.semAulaHeader}>
+            <View style={styles.semAulaIcone}>
+              <Icon source="calendar-remove-outline" size={22} color={colors.white} />
             </View>
+            <View style={styles.flex}>
+              <Text style={styles.semAulaTitulo} accessibilityRole="header">
+                Não houve aula neste dia
+              </Text>
+              <Text style={styles.caption}>
+                {semAulaMudou ? 'Toque em “Salvar sem aula” para registrar.' : 'Dia desconsiderado nos lançamentos.'}
+              </Text>
+            </View>
+            {semAulaMudou ? <StatusPill tone="warn" label="Não salvo" /> : null}
+          </View>
+          <Text style={styles.semAulaRotulo}>Observação (motivo)</Text>
+          <Text style={styles.semAulaObservacao}>{semAula}</Text>
+          {somenteLeitura ? null : (
+            <View style={styles.semAulaAcoes}>
+              <Button
+                mode="outlined"
+                icon="pencil-outline"
+                onPress={() => setDialogoSemAula(true)}
+                disabled={salvando}
+                textColor={colors.primary}
+                style={styles.semAulaBotao}
+                labelStyle={styles.semAulaBotaoLabel}
+              >
+                Editar motivo
+              </Button>
+              <Button
+                mode="text"
+                icon="calendar-check-outline"
+                onPress={() => {
+                  setErroSalvar(null);
+                  setSemAula(null);
+                }}
+                disabled={salvando}
+                textColor={colors.primary}
+                labelStyle={styles.semAulaBotaoLabel}
+              >
+                Houve aula
+              </Button>
+            </View>
+          )}
+        </View>
+      ) : (
+        <>
+          {somenteLeitura ? null : (
+            <View style={styles.semAulaEntrada}>
+              <Button
+                mode="outlined"
+                icon="calendar-remove-outline"
+                onPress={() => setDialogoSemAula(true)}
+                disabled={salvando || temLancamentoGravado}
+                textColor={colors.expense}
+                style={[styles.semAulaBotao, styles.semAulaBotaoAlerta, temLancamentoGravado && styles.bloqueado]}
+                labelStyle={styles.semAulaBotaoLabel}
+                accessibilityHint={
+                  temLancamentoGravado
+                    ? 'Bloqueado: a aula já tem turmas lançadas'
+                    : 'Abre o pop-up para escrever o motivo de não ter tido aula'
+                }
+              >
+                Não houve aula neste dia
+              </Button>
+              {temLancamentoGravado ? (
+                <Text style={styles.semAulaBloqueio}>
+                  Esta aula já tem turmas lançadas. Para marcar que não houve aula, apague os lançamentos das turmas
+                  antes (deixe os campos vazios e salve).
+                </Text>
+              ) : null}
+            </View>
+          )}
+          <View style={styles.resumo}>
+            <View style={styles.resumoHeader}>
+              <Text style={styles.resumoTitulo}>Relatório final (total do dia)</Text>
+              <Text style={styles.resumoOferta}>{formatBRL(totais.ofertas)}</Text>
+            </View>
+            <Text style={styles.resumoCaption}>
+              {lancadas.length} de {linhas.length} turmas preenchidas
+            </Text>
+            <MetricRow valores={metricasDe(totais)} destaque sobreEscuro />
+          </View>
 
-            {somenteLeitura && !lancada ? (
-              <Text style={styles.semLancamento}>Turma sem lançamento neste domingo.</Text>
-            ) : (
-              <>
+          {linhas.length === 0 ? (
+            <Text style={styles.vazio}>
+              {somenteLeitura ? 'Nenhuma turma lançada nesta aula.' : 'Nenhuma turma ativa. Cadastre turmas na aba Turmas.'}
+            </Text>
+          ) : null}
+
+          {linhas.map((linha) => {
+            const f = formularioDa(linha.turmaId);
+            const lancada = preenchido(f);
+            const presentes = contarPresentes(f.chamada);
+            const nomeDe = (alunoId: string) => f.chamada.find((p) => p.alunoId === alunoId)?.nome ?? 'Aluno';
+
+            return (
+              <View key={linha.turmaId} style={styles.card}>
+                <View style={styles.cardHeader}>
+                  <View style={styles.icon}>
+                    <TrainingClassIcon />
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={styles.turma} numberOfLines={1}>
+                      {linha.nome}
+                      {linha.ativa ? '' : ' (desativada)'}
+                    </Text>
+                    <Text style={styles.caption}>
+                      {f.chamada.length} {f.chamada.length === 1 ? 'matriculado' : 'matriculados'}
+                      {linha.lancado ? '' : ' · calculado agora'}
+                    </Text>
+                  </View>
+                  {lancada ? (
+                    <StatusPill tone="ok" icon="check" label="Lançada" />
+                  ) : (
+                    <StatusPill tone={somenteLeitura ? 'muted' : 'warn'} label="Pendente" />
+                  )}
+                </View>
+
                 <ChamadaTurma
-                  turmaNome={turma.nome}
+                  turmaNome={linha.nome}
                   chamada={f.chamada}
                   nomeDe={nomeDe}
-                  onChange={(chamada) => alterarChamada(turma.id, chamada)}
-                  somenteLeitura={somenteLeitura}
+                  onChange={(chamada) => alterarChamada(linha.turmaId, chamada as Presenca[])}
+                  somenteLeitura={somenteLeitura || salvando}
                 />
 
                 <View style={styles.divisor} />
 
                 <CounterField
                   label="Visitantes"
-                  contexto={turma.nome}
+                  contexto={linha.nome}
                   value={f.campos.visitantes}
-                  onChange={(v) => alterarCampo(turma.id, 'visitantes', v)}
-                  somenteLeitura={somenteLeitura}
+                  onChange={(v) => alterarCampo(linha.turmaId, 'visitantes', v)}
+                  somenteLeitura={somenteLeitura || salvando}
                 />
 
                 <View style={styles.totalRow}>
@@ -262,25 +509,74 @@ export function LancamentoForm({ data }: { data: string }) {
                   <CounterField
                     key={chave}
                     label={label}
-                    contexto={turma.nome}
+                    contexto={linha.nome}
                     value={f.campos[chave]}
-                    onChange={(v) => alterarCampo(turma.id, chave, v)}
-                    somenteLeitura={somenteLeitura}
+                    onChange={(v) => alterarCampo(linha.turmaId, chave, v)}
+                    somenteLeitura={somenteLeitura || salvando}
                   />
                 ))}
 
                 <MoneyField
-                  label="Ofertas"
-                  contexto={turma.nome}
+                  label="Oferta"
+                  contexto={linha.nome}
                   value={f.campos.ofertas}
-                  onChange={(v) => alterarCampo(turma.id, 'ofertas', v)}
-                  somenteLeitura={somenteLeitura}
+                  onChange={(v) => alterarCampo(linha.turmaId, 'ofertas', v)}
+                  somenteLeitura={somenteLeitura || salvando}
                 />
-              </>
-            )}
-          </View>
-        );
-      })}
+              </View>
+            );
+          })}
+        </>
+      )}
+
+      {dialogoSemAula ? (
+        <SemAulaDialog
+          dia={data ? dataPorExtenso(data) : 'este dia'}
+          observacaoInicial={semAula ?? ''}
+          onDismiss={() => setDialogoSemAula(false)}
+          onConfirmar={(observacao) => {
+            setDialogoSemAula(false);
+            setErroSalvar(null);
+            setSemAula(observacao);
+          }}
+        />
+      ) : null}
+
+      {dialogoData ? (
+        <DataDialog
+          titulo={`Data da ${nomeDaAula(aula)}`}
+          inicial={data}
+          min={limites.min}
+          max={limites.max}
+          descricao={`Escolha um dia entre ${dataNumerica(limites.min)} e ${dataNumerica(limites.max)}${
+            descricaoLimites.length > 0 ? `: ${descricaoLimites.join(' e ')}` : ''
+          }.`}
+          sugestao={sugestaoDeDataDaAula(limites)}
+          onDismiss={() => setDialogoData(false)}
+          onConfirmar={(iso) => {
+            setDialogoData(false);
+            setErroSalvar(null);
+            setData(iso);
+          }}
+        />
+      ) : null}
+
+      <ConfirmDialog
+        visible={avisoOrdem}
+        title={`${nomesDasAulas(pendentes)} ainda não ${pendentes.length === 1 ? 'foi lançada' : 'foram lançadas'}`}
+        message={`Você vai lançar a ${nomeDaAula(aula)} antes de ${
+          pendentes.length === 1 ? 'lançar a aula anterior' : 'lançar as aulas anteriores'
+        }. ${
+          pendentes.length === 1 ? 'Ela continua disponível' : 'Elas continuam disponíveis'
+        } para lançar depois, com data anterior à desta aula. Deseja continuar?`}
+        confirmLabel="Continuar"
+        cancelLabel="Voltar"
+        onConfirm={() => setAvisoOrdem(false)}
+        onDismiss={() => {
+          setAvisoOrdem(false);
+          sairDoFormulario('/relatorios');
+        }}
+      />
     </FormScreen>
   );
 }
@@ -288,6 +584,15 @@ export function LancamentoForm({ data }: { data: string }) {
 const styles = StyleSheet.create({
   flex: {
     flex: 1,
+  },
+  carregando: {
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 48,
+  },
+  tentar: {
+    borderRadius: 30,
+    borderColor: colors.primary,
   },
   aviso: {
     flexDirection: 'row',
@@ -304,33 +609,129 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     color: colors.primary,
   },
+  dataCard: {
+    gap: 4,
+    padding: 16,
+    borderRadius: 24,
+    backgroundColor: colors.white,
+    boxShadow: `0 4px 16px ${colors.shadow}`,
+  },
+  dataAjuda: {
+    marginTop: 0,
+    paddingHorizontal: 4,
+  },
+  dataDica: {
+    paddingHorizontal: 4,
+    fontFamily: fonts.interRegular,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.subtext,
+  },
+  // Relatório final em destaque (azul-marinho), diferente dos cards brancos das turmas.
   resumo: {
     gap: 8,
     padding: 14,
     borderRadius: 20,
-    backgroundColor: colors.white,
-    borderWidth: 1,
-    borderColor: colors.navActive,
+    backgroundColor: colors.primary,
+    boxShadow: `0 4px 16px ${colors.shadow}`,
   },
   resumoHeader: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
   },
   resumoTitulo: {
     flex: 1,
     fontFamily: fonts.nunitoBold,
     fontSize: 16,
-    color: colors.primary,
+    color: colors.white,
   },
   resumoOferta: {
     fontFamily: fonts.interSemiBold,
     fontSize: 15,
-    color: colors.presence,
+    color: colors.oferta,
   },
   resumoCaption: {
     marginTop: -6,
     fontFamily: fonts.interRegular,
     fontSize: 12,
+    color: colors.navActive,
+  },
+  semAula: {
+    gap: 8,
+    padding: 16,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: colors.expense,
+    backgroundColor: colors.white,
+    boxShadow: `0 4px 16px ${colors.shadow}`,
+  },
+  semAulaHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  semAulaIcone: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.expense,
+  },
+  semAulaTitulo: {
+    fontFamily: fonts.nunitoBold,
+    fontSize: 17,
+    color: colors.black,
+  },
+  semAulaRotulo: {
+    marginTop: 4,
+    fontFamily: fonts.interMedium,
+    fontSize: 12,
+    color: colors.subtext,
+  },
+  semAulaObservacao: {
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: colors.background,
+    fontFamily: fonts.interRegular,
+    fontSize: 14,
+    lineHeight: 20,
+    color: colors.textPrimary,
+  },
+  semAulaAcoes: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  semAulaEntrada: {
+    alignItems: 'center',
+    gap: 6,
+  },
+  semAulaBotao: {
+    borderRadius: 30,
+    borderColor: colors.primary,
+  },
+  semAulaBotaoAlerta: {
+    borderColor: colors.expense,
+  },
+  bloqueado: {
+    borderColor: colors.fieldBorder,
+  },
+  semAulaBotaoLabel: {
+    fontFamily: fonts.nunitoBold,
+    fontSize: 14,
+    letterSpacing: 0,
+  },
+  semAulaBloqueio: {
+    paddingHorizontal: 12,
+    textAlign: 'center',
+    fontFamily: fonts.interRegular,
+    fontSize: 12,
+    lineHeight: 17,
     color: colors.subtext,
   },
   vazio: {
@@ -370,12 +771,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.subtext,
   },
-  semLancamento: {
-    paddingVertical: 6,
-    fontFamily: fonts.interRegular,
-    fontSize: 13,
-    color: colors.subtext,
-  },
   divisor: {
     height: 1,
     marginVertical: 6,
@@ -400,5 +795,12 @@ const styles = StyleSheet.create({
     fontFamily: fonts.nunitoBold,
     fontSize: 17,
     color: colors.primary,
+  },
+  rodape: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  erroSalvar: {
+    textAlign: 'center',
   },
 });

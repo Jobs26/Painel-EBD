@@ -30,9 +30,11 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
+# local env files (chaves de cada ambiente; o modelo .env.example é versionado)
 .env*.local
-.env.example
+
+# Supabase CLI (projeto ligado pelo `supabase link` e dados de conexão)
+supabase/.temp/
 
 # typescript
 *.tsbuildinfo

@@ -2,7 +2,7 @@ import { useRef, type ComponentRef } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { Icon, Text } from 'react-native-paper';
 
-import { useRevelarCampo } from '@/components/FormScreen';
+import { useRevelarCampo } from '@/components/RolagemComTeclado';
 import { colors, fonts } from '@/theme';
 import { formatBRL } from '@/utils/currency';
 
@@ -160,8 +160,8 @@ const styles = StyleSheet.create({
     textAlignVertical: 'center',
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: 'transparent',
-    backgroundColor: colors.background,
+    borderColor: colors.fieldBorder,
+    backgroundColor: colors.fieldBackground,
     textAlign: 'center',
     fontFamily: fonts.nunitoBold,
     fontSize: 17,

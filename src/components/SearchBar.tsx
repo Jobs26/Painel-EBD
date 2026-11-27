@@ -1,7 +1,9 @@
+import { useRef, type ComponentRef } from 'react';
 import { Pressable, StyleSheet, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Icon } from 'react-native-paper';
 
 import SearchIcon from '@assets/icons/search.svg';
+import { useRevelarCampo } from '@/components/RolagemComTeclado';
 import { colors, fonts } from '@/theme';
 
 type SearchBarProps = {
@@ -13,12 +15,17 @@ type SearchBarProps = {
 
 /** Barra de pesquisa em pílula ("Rectangle 165" + "akar-icons:search" no Figma). */
 export function SearchBar({ value, onChangeText, placeholder, style }: SearchBarProps) {
+  // Dentro de uma área com rolagem (etapa da turma, pop-up "Vincular alunos"), fica acima do teclado.
+  const barraRef = useRef<ComponentRef<typeof View>>(null);
+  const revelarCampo = useRevelarCampo();
+
   return (
-    <View style={[styles.container, style]}>
+    <View ref={barraRef} style={[styles.container, style]} collapsable={false}>
       <SearchIcon />
       <TextInput
         value={value}
         onChangeText={onChangeText}
+        onFocus={() => revelarCampo(barraRef.current)}
         placeholder={placeholder}
         placeholderTextColor={colors.placeholder}
         accessibilityLabel={placeholder}
@@ -50,7 +57,9 @@ const styles = StyleSheet.create({
     paddingLeft: 12,
     paddingRight: 14,
     borderRadius: 22,
-    backgroundColor: colors.inputBackground,
+    borderWidth: 1,
+    borderColor: colors.fieldBorder,
+    backgroundColor: colors.white,
   },
   input: {
     flex: 1,

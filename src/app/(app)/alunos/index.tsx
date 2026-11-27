@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -10,9 +10,9 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { FilterChips, type ChipOption } from '@/components/FilterChips';
 import { ListScreenHeader } from '@/components/ListScreenHeader';
 import { ListRow, ListTable } from '@/components/ListTable';
-import { VincularTurmaDialog } from '@/components/VincularTurmaDialog';
+import { TransferirAlunoDialog } from '@/components/TransferirAlunoDialog';
 import { useEscola } from '@/data/EscolaContext';
-import type { Aluno } from '@/data/mock';
+import type { Aluno } from '@/data/turmas';
 import { colors } from '@/theme';
 
 const TODOS = 'todos';
@@ -23,13 +23,17 @@ const plural = (n: number, singular: string, pluralForm = `${singular}s`) => `${
 /** Tela "Cadastro de alunos" — mesmo padrão da tela de turmas. */
 export default function AlunosScreen() {
   const insets = useSafeAreaInsets();
-  const { alunos, turmas, definirAlunoAtivo, aviso, avisar, limparAviso } = useEscola();
+  const { alunos, turmas, carregandoCadastros, definirAlunoAtivo, buscarAlunos, aviso, avisar, limparAviso } =
+    useEscola();
 
   const [busca, setBusca] = useState('');
   const [filtro, setFiltro] = useState<string>(TODOS);
   const [confirmarNovo, setConfirmarNovo] = useState(false);
   const [desativando, setDesativando] = useState<Aluno | null>(null);
+  /** Aluno SEM turma sendo vinculado pelo ícone da lista. */
   const [vinculando, setVinculando] = useState<Aluno | null>(null);
+  // Resultado da busca no servidor (GET /students?search=&class_id=) para o termo + filtro atuais.
+  const [resultadoBusca, setResultadoBusca] = useState<{ chave: string; ids: Set<string> | null } | null>(null);
 
   const turmaPorId = useMemo(() => new Map(turmas.map((t) => [t.id, t])), [turmas]);
 
@@ -45,15 +49,37 @@ export default function AlunosScreen() {
   // Se a turma filtrada for desativada, volta para "Todos".
   const filtroAtual = opcoesFiltro.some((o) => o.value === filtro) ? filtro : TODOS;
 
+  const termo = busca.trim();
+  const chaveBusca = `${termo}|${filtroAtual}`;
+  useEffect(() => {
+    if (!termo) return;
+    let ativo = true;
+    // Espera a pessoa parar de digitar; refaz a busca quando os alunos mudam (novo, transferido).
+    const timer = setTimeout(() => {
+      const turmaId = filtroAtual === TODOS ? undefined : filtroAtual === SEM_TURMA ? null : filtroAtual;
+      buscarAlunos({ termo, turmaId }).then((ids) => {
+        if (ativo) setResultadoBusca({ chave: chaveBusca, ids: ids ? new Set(ids) : null });
+      });
+    }, 300);
+    return () => {
+      ativo = false;
+      clearTimeout(timer);
+    };
+  }, [termo, filtroAtual, chaveBusca, alunos, buscarAlunos]);
+
   const lista = useMemo(() => {
-    const termo = busca.trim().toLocaleLowerCase('pt-BR');
+    const idsDoServidor = termo && resultadoBusca?.chave === chaveBusca ? resultadoBusca.ids : null;
+    // Enquanto o servidor responde (ou se ele falhar), filtra o que já está na tela.
+    const local = termo.toLocaleLowerCase('pt-BR');
     return alunos
       .filter((a) =>
         filtroAtual === TODOS ? true : filtroAtual === SEM_TURMA ? a.turmaId === null : a.turmaId === filtroAtual,
       )
-      .filter((a) => !termo || a.nome.toLocaleLowerCase('pt-BR').includes(termo))
+      .filter((a) =>
+        !termo ? true : idsDoServidor ? idsDoServidor.has(a.id) : a.nome.toLocaleLowerCase('pt-BR').includes(local),
+      )
       .sort((a, b) => Number(b.ativo) - Number(a.ativo) || a.nome.localeCompare(b.nome, 'pt-BR'));
-  }, [alunos, busca, filtroAtual]);
+  }, [alunos, termo, chaveBusca, resultadoBusca, filtroAtual]);
 
   const ativos = alunos.filter((a) => a.ativo).length;
 
@@ -64,13 +90,13 @@ export default function AlunosScreen() {
     return `${idade} · ${nomeTurma}`;
   };
 
-  const alternarAtivo = (aluno: Aluno) => {
+  const alternarAtivo = async (aluno: Aluno) => {
     if (aluno.ativo) {
       setDesativando(aluno);
-    } else {
-      definirAlunoAtivo(aluno.id, true);
-      avisar('alunos', `"${aluno.nome}" reativado.`);
+      return;
     }
+    const resultado = await definirAlunoAtivo(aluno.id, true);
+    avisar('alunos', resultado.ok ? `"${aluno.nome}" reativado.` : resultado.erro);
   };
 
   return (
@@ -82,7 +108,7 @@ export default function AlunosScreen() {
       >
         <ListScreenHeader
           title="Cadastro de alunos"
-          summary={`${plural(alunos.length, 'aluno')} · ${plural(ativos, 'ativo')}`}
+          summary={carregandoCadastros ? 'Carregando…' : `${plural(alunos.length, 'aluno')} · ${plural(ativos, 'ativo')}`}
           search={busca}
           onSearch={setBusca}
           searchPlaceholder="Pesquisar aluno..."
@@ -93,11 +119,22 @@ export default function AlunosScreen() {
             options={opcoesFiltro}
             value={filtroAtual}
             onChange={setFiltro}
+            // "Todos" e "Sem turma" sempre visíveis; só as turmas rolam.
+            fixas={2}
             accessibilityLabel="Filtrar por turma"
           />
         </ListScreenHeader>
 
-        <ListTable nameLabel="Nome do aluno" emptyText="Nenhum aluno encontrado.">
+        <ListTable
+          nameLabel="Nome do aluno"
+          emptyText={
+            carregandoCadastros
+              ? 'Carregando alunos…'
+              : termo
+                ? `Nenhum aluno encontrado para "${termo}".`
+                : 'Nenhum aluno encontrado.'
+          }
+        >
           {lista.map((aluno, index) => (
             <ListRow
               key={aluno.id}
@@ -108,7 +145,16 @@ export default function AlunosScreen() {
               last={index === lista.length - 1}
               label={aluno.nome}
               onEdit={() => router.push(`/alunos/${aluno.id}`)}
-              onLink={() => setVinculando(aluno)}
+              // Vincular só aluno SEM turma; quem já tem turma muda pela transferência.
+              linkBlocked={aluno.turmaId !== null}
+              onLink={() =>
+                aluno.turmaId
+                  ? avisar(
+                      'alunos',
+                      `"${aluno.nome}" já está na ${turmaPorId.get(aluno.turmaId)?.nome ?? 'turma'}. Para mudar de turma, use "Transferir aluno" na edição.`,
+                    )
+                  : setVinculando(aluno)
+              }
               onToggle={() => alternarAtivo(aluno)}
             />
           ))}
@@ -133,26 +179,22 @@ export default function AlunosScreen() {
         cancelLabel="Cancelar"
         destructive
         onDismiss={() => setDesativando(null)}
-        onConfirm={() => {
-          if (desativando) {
-            definirAlunoAtivo(desativando.id, false);
-            avisar('alunos', `"${desativando.nome}" desativado.`);
-          }
+        onConfirm={async () => {
+          const aluno = desativando;
           setDesativando(null);
+          if (!aluno) return;
+          const resultado = await definirAlunoAtivo(aluno.id, false);
+          avisar('alunos', resultado.ok ? `"${aluno.nome}" desativado.` : resultado.erro);
         }}
       />
 
-      <VincularTurmaDialog
+      {/* Aluno sem turma: o mesmo pop-up, no modo "Vincular a uma turma" (grava ao confirmar). */}
+      <TransferirAlunoDialog
         aluno={vinculando}
         onDismiss={() => setVinculando(null)}
-        onSaved={(turmaNome) => {
-          if (vinculando) {
-            avisar(
-              'alunos',
-              turmaNome ? `"${vinculando.nome}" vinculado à ${turmaNome}.` : `"${vinculando.nome}" ficou sem turma.`,
-            );
-          }
+        onConcluido={(mensagem) => {
           setVinculando(null);
+          avisar('alunos', mensagem);
         }}
       />
 

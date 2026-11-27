@@ -1,6 +1,6 @@
 import { StyleSheet, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Button, Text } from 'react-native-paper';
+import { ActivityIndicator, Button, Text } from 'react-native-paper';
 
 import { AlunoForm } from '@/components/AlunoForm';
 import { useEscola } from '@/data/EscolaContext';
@@ -8,8 +8,16 @@ import { colors, fonts } from '@/theme';
 
 export default function EditarAlunoScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { alunos } = useEscola();
+  const { alunos, carregandoCadastros } = useEscola();
   const aluno = alunos.find((a) => a.id === id);
+
+  if (!aluno && carregandoCadastros) {
+    return (
+      <View style={styles.notFound}>
+        <ActivityIndicator color={colors.primary} accessibilityLabel="Carregando aluno" />
+      </View>
+    );
+  }
 
   if (!aluno) {
     return (

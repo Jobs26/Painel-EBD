@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
+import { router } from 'expo-router';
 import { Button, HelperText, Icon, Text } from 'react-native-paper';
 
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { MoneyField } from '@/components/CounterField';
-import { FilterChips } from '@/components/FilterChips';
 import { FormField } from '@/components/FormField';
 import { FormScreen, FormStep, formFieldStyles, sairDoFormulario } from '@/components/FormScreen';
 import { PrimaryButton } from '@/components/PrimaryButton';
+import { SelectField } from '@/components/SelectField';
 import { useEscola } from '@/data/EscolaContext';
-import { CATEGORIAS_GASTO, situacaoDaData, type CategoriaGasto, type DadosGasto, type Gasto } from '@/data/gastos';
-import { labelTrimestre, parseIsoDate, trimestreDaData } from '@/data/relatorio';
+import { situacaoDaData, type DadosGasto, type Gasto } from '@/data/gastos';
+import { isoDaMascara, mascararIso } from '@/data/relatorio';
 import { colors, fonts } from '@/theme';
 import { formatBRL } from '@/utils/currency';
 import { maskDate } from '@/utils/masks';
@@ -22,78 +23,92 @@ type GastoFormProps = {
   dataSugerida?: string;
 };
 
-/** "AAAA-MM-DD" → "DD / MM / AAAA" */
-const mascararIso = (iso: string) => `${iso.slice(8, 10)} / ${iso.slice(5, 7)} / ${iso.slice(0, 4)}`;
-
-/** "DD / MM / AAAA" → "AAAA-MM-DD" (null se incompleta ou inválida). */
-function isoDaMascara(texto: string): string | null {
-  const d = texto.replace(/\D/g, '');
-  if (d.length !== 8) return null;
-  const iso = `${d.slice(4, 8)}-${d.slice(2, 4)}-${d.slice(0, 2)}`;
-  return parseIsoDate(iso) && Number(d.slice(4, 8)) >= 2000 ? iso : null;
-}
-
-const CHIPS = CATEGORIAS_GASTO.map(({ value, label }) => ({ value, label }));
-
 /**
- * Lançamento/edição de gasto em 2 etapas: 1) a conta (nome, tipo, descrição),
- * 2) valor e data. A data define o trimestre de onde o valor é abatido.
+ * Lançamento/edição de gasto (POST/PUT /expenses), na ordem pedida: 1) nome da despesa, tipo da
+ * conta (tipos ATIVOS do Perfil → Tipos de despesa) e a descrição opcional logo abaixo do tipo;
+ * 2) valor e data do lançamento — a data define o PERÍODO DE AULAS de onde o valor é abatido
+ * (precisa haver um período cadastrado que inclua a data).
  */
 export function GastoForm({ gasto, dataSugerida }: GastoFormProps) {
-  const { fechamentos, criarGasto, atualizarGasto, removerGasto, avisar } = useEscola();
+  const { periodos, tiposDespesa, criarGasto, atualizarGasto, excluirGasto, avisar } = useEscola();
 
   const dataBase = gasto?.data ?? dataSugerida;
   const inicial = {
     nome: gasto?.nome ?? '',
-    categoria: gasto?.categoria ?? null,
+    tipoId: gasto?.tipoId ?? null,
     descricao: gasto?.descricao ?? '',
     valor: gasto ? String(Math.round(gasto.valor * 100)) : '',
     data: dataBase ? mascararIso(dataBase) : '',
   };
 
   const [nome, setNome] = useState(inicial.nome);
-  const [categoria, setCategoria] = useState<CategoriaGasto | null>(inicial.categoria);
+  const [tipoId, setTipoId] = useState<string | null>(inicial.tipoId);
   const [descricao, setDescricao] = useState(inicial.descricao);
   const [valor, setValor] = useState(inicial.valor);
   const [data, setData] = useState(inicial.data);
   const [tentouSalvar, setTentouSalvar] = useState(false);
+  const [salvando, setSalvando] = useState(false);
+  const [erroServidor, setErroServidor] = useState<string | null>(null);
   const [confirmarRetroativo, setConfirmarRetroativo] = useState(false);
   const [confirmarExclusao, setConfirmarExclusao] = useState(false);
 
+  // GET /expense-types?is_active=true (+ o tipo atual do gasto, mesmo se foi inativado depois).
+  const opcoesTipo = tiposDespesa
+    .filter((t) => t.ativo || t.id === gasto?.tipoId)
+    .map((t) => ({ value: t.id, label: t.nome, detalhe: t.ativo ? undefined : 'inativo' }));
+
   const nomeOk = nome.trim().length > 0;
+  const tipoOk = !!tipoId && opcoesTipo.some((o) => o.value === tipoId);
   const valorReais = valor === '' ? 0 : Number(valor) / 100;
   const valorOk = valorReais > 0;
   const iso = isoDaMascara(data);
-  const situacao = iso ? situacaoDaData(iso, fechamentos) : null;
+  const situacao = iso ? situacaoDaData(iso, periodos) : null;
   const dataOk = !!situacao && !situacao.erro;
-  const trimestre = iso ? labelTrimestre(trimestreDaData(iso)) : '';
+  const periodo = situacao?.periodo ? `período "${situacao.periodo.nome}"` : '';
   const digitosData = data.replace(/\D/g, '').length;
 
   const alterado =
     nome !== inicial.nome ||
-    categoria !== inicial.categoria ||
+    tipoId !== inicial.tipoId ||
     descricao !== inicial.descricao ||
     valor !== inicial.valor ||
     data !== inicial.data;
 
-  const gravar = () => {
-    if (!iso || !categoria) return;
-    const dados: DadosGasto = { nome: nome.trim(), categoria, descricao: descricao.trim(), valor: valorReais, data: iso };
-    if (gasto) atualizarGasto(gasto.id, dados);
-    else criarGasto(dados);
-    avisar(
-      'relatorios',
-      `${gasto ? 'Gasto atualizado' : 'Gasto lançado'}: ${formatBRL(valorReais)} abatidos do ${trimestre}.`,
-    );
-    sairDoFormulario('/relatorios');
+  const gravar = async () => {
+    if (!iso || !tipoId) return;
+    const dados: DadosGasto = { nome: nome.trim(), tipoId, descricao: descricao.trim(), valor: valorReais, data: iso };
+    setSalvando(true);
+    setErroServidor(null);
+    const r = gasto ? await atualizarGasto(gasto.id, dados) : await criarGasto(dados);
+    setSalvando(false);
+    if (!r.ok) {
+      setErroServidor(r.erro);
+      return;
+    }
+    avisar('gastos', `${gasto ? 'Gasto atualizado' : 'Gasto lançado'}: ${formatBRL(valorReais)} abatidos do ${periodo}.`);
+    sairDoFormulario('/relatorios/gastos');
   };
 
   const salvar = () => {
     setTentouSalvar(true);
-    if (!nomeOk || !categoria || !valorOk || !dataOk) return;
-    // Retroativo (trimestre anterior ao atual): pede confirmação se a data é nova.
+    if (!nomeOk || !tipoOk || !valorOk || !dataOk) return;
+    // Retroativo (período que já terminou): pede confirmação se a data é nova.
     if (situacao?.retroativo && (!gasto || iso !== gasto.data)) setConfirmarRetroativo(true);
     else gravar();
+  };
+
+  const excluir = async () => {
+    if (!gasto) return;
+    setConfirmarExclusao(false);
+    setSalvando(true);
+    const r = await excluirGasto(gasto.id);
+    setSalvando(false);
+    if (!r.ok) {
+      setErroServidor(r.erro);
+      return;
+    }
+    avisar('gastos', `Gasto "${gasto.nome}" excluído.`);
+    sairDoFormulario('/relatorios/gastos');
   };
 
   const campo = {
@@ -112,58 +127,88 @@ export function GastoForm({ gasto, dataSugerida }: GastoFormProps) {
         : null
     : situacao?.erro === 'futura'
       ? { erro: true, texto: 'A data não pode ser futura.' }
-      : situacao?.erro === 'fechado'
-        ? { erro: true, texto: `O ${trimestre} está fechado. Escolha uma data de um trimestre aberto.` }
-        : situacao?.retroativo
-          ? { erro: false, texto: `Lançamento retroativo: será abatido do ${trimestre}.` }
-          : { erro: false, texto: `Será abatido do ${trimestre} (trimestre atual).` };
+      : situacao?.erro === 'sem_periodo'
+        ? {
+            erro: true,
+            texto: 'Nenhum período de aulas inclui esta data. Cadastre ou ajuste o período na tela de Relatórios.',
+          }
+        : situacao?.erro === 'fechado'
+          ? { erro: true, texto: `O ${periodo} está fechado. Escolha uma data de um período aberto.` }
+          : situacao?.retroativo
+            ? { erro: false, texto: `Lançamento retroativo: será abatido do ${periodo}.` }
+            : { erro: false, texto: `Será abatido do ${periodo} (período atual).` };
 
   return (
     <FormScreen
       title={gasto ? 'Editar gasto' : 'Novo gasto'}
-      subtitle="Revistas e insumos da escola"
-      fallbackHref="/relatorios"
-      dirty={alterado}
+      subtitle="Despesas da escola"
+      fallbackHref="/relatorios/gastos"
+      dirty={alterado && !salvando}
       footer={
-        <PrimaryButton
-          title={gasto ? 'Salvar alterações' : 'Lançar gasto'}
-          width={240}
-          height={48}
-          onPress={salvar}
-          disabled={!!gasto && !alterado}
-          labelStyle={formFieldStyles.saveLabel}
-        />
+        <View style={styles.rodape}>
+          {erroServidor ? (
+            <HelperText type="error" visible style={styles.erroServidor}>
+              {erroServidor}
+            </HelperText>
+          ) : null}
+          <PrimaryButton
+            title={salvando ? 'Salvando…' : gasto ? 'Salvar alterações' : 'Lançar gasto'}
+            width={240}
+            height={48}
+            onPress={salvar}
+            disabled={salvando || (!!gasto && !alterado)}
+            labelStyle={formFieldStyles.saveLabel}
+          />
+        </View>
       }
     >
-      <FormStep numero={1} titulo="Conta" subtitulo="Nome e o que é essa conta." concluida={nomeOk && !!categoria}>
+      <FormStep
+        numero={1}
+        titulo="Despesa"
+        subtitulo="Nome, Categoria e descrição."
+        concluida={nomeOk && tipoOk}
+      >
         <FormField
           {...campo}
-          label="Nome da conta"
+          label="Nome da despesa"
           value={nome}
           onChangeText={setNome}
-          placeholder="Ex.: Revistas do 1º trimestre"
+          placeholder="Ex.: Revistas do 1º semestre"
           autoCapitalize="sentences"
           maxLength={60}
           error={tentouSalvar && !nomeOk}
         />
         {tentouSalvar && !nomeOk ? (
           <HelperText type="error" visible style={formFieldStyles.helper}>
-            Informe o nome da conta.
+            Informe o nome da despesa.
           </HelperText>
         ) : null}
 
-        <Text style={[formFieldStyles.label, styles.rotulo]}>O que é essa conta</Text>
-        <FilterChips
-          options={CHIPS}
-          value={categoria}
-          onChange={setCategoria}
-          accessibilityLabel="O que é essa conta"
+        <SelectField
+          label="Categoria"
+          opcoes={opcoesTipo}
+          value={tipoId}
+          onChange={setTipoId}
+          placeholder="Escolha a categoria"
+          vazio="Nenhuma categoria ativa"
+          error={tentouSalvar && !tipoOk}
         />
-        {tentouSalvar && !categoria ? (
+        {tentouSalvar && !tipoOk ? (
           <HelperText type="error" visible style={formFieldStyles.helper}>
-            Escolha o tipo da conta.
+            {opcoesTipo.length === 0 ? 'Cadastre um tipo de despesa (categoria) no Perfil.' : 'Escolha a categoria.'}
           </HelperText>
         ) : null}
+        <Button
+          mode="text"
+          icon="tag-multiple-outline"
+          compact
+          onPress={() => router.push('/perfil/tipos-despesa')}
+          textColor={colors.primary}
+          style={styles.gerenciar}
+          labelStyle={styles.gerenciarLabel}
+        >
+          Gerenciar tipos de despesa
+        </Button>
 
         <FormField
           {...campo}
@@ -178,11 +223,11 @@ export function GastoForm({ gasto, dataSugerida }: GastoFormProps) {
         />
       </FormStep>
 
-      <FormStep numero={2} titulo="Valor e período" concluida={valorOk && dataOk}>
+      <FormStep numero={2} titulo="Valor e período do lançamento" concluida={valorOk && dataOk}>
         <MoneyField label="Valor" contexto="gasto" value={valor} onChange={setValor} error={tentouSalvar && !valorOk} />
         {tentouSalvar && !valorOk ? (
           <HelperText type="error" visible style={formFieldStyles.helper}>
-            Informe o valor do gasto.
+            Informe o valor do gasto (maior que zero).
           </HelperText>
         ) : null}
 
@@ -214,6 +259,7 @@ export function GastoForm({ gasto, dataSugerida }: GastoFormProps) {
           mode="text"
           icon="trash-can-outline"
           onPress={() => setConfirmarExclusao(true)}
+          disabled={salvando}
           textColor={colors.expense}
           style={styles.excluir}
           labelStyle={styles.excluirLabel}
@@ -225,7 +271,7 @@ export function GastoForm({ gasto, dataSugerida }: GastoFormProps) {
       <ConfirmDialog
         visible={confirmarRetroativo}
         title="Deseja realizar lançamentos retroativos?"
-        message={`Este gasto será abatido da arrecadação do ${trimestre}.`}
+        message={`Este gasto será abatido da arrecadação do ${periodo}.`}
         onDismiss={() => setConfirmarRetroativo(false)}
         onConfirm={() => {
           setConfirmarRetroativo(false);
@@ -235,27 +281,33 @@ export function GastoForm({ gasto, dataSugerida }: GastoFormProps) {
       <ConfirmDialog
         visible={confirmarExclusao}
         title="Excluir este gasto?"
-        message={gasto ? `"${gasto.nome}" (${formatBRL(gasto.valor)}) deixará de ser abatido do trimestre.` : ''}
+        message={gasto ? `"${gasto.nome}" (${formatBRL(gasto.valor)}) deixará de ser abatido do período de aulas.` : ''}
         confirmLabel="Excluir"
         cancelLabel="Cancelar"
         destructive
         onDismiss={() => setConfirmarExclusao(false)}
-        onConfirm={() => {
-          if (!gasto) return;
-          setConfirmarExclusao(false);
-          removerGasto(gasto.id);
-          avisar('relatorios', `Gasto "${gasto.nome}" excluído.`);
-          sairDoFormulario('/relatorios');
-        }}
+        onConfirm={excluir}
       />
     </FormScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  rotulo: {
-    marginBottom: -6,
-    paddingLeft: 4,
+  rodape: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  erroServidor: {
+    textAlign: 'center',
+  },
+  gerenciar: {
+    alignSelf: 'flex-start',
+    marginTop: -8,
+  },
+  gerenciarLabel: {
+    fontFamily: fonts.interMedium,
+    fontSize: 13,
+    letterSpacing: 0,
   },
   info: {
     flexDirection: 'row',

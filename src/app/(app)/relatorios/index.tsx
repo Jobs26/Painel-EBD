@@ -1,287 +1,528 @@
-import { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { useState } from 'react';
+import { ActivityIndicator, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Icon, Snackbar, Text } from 'react-native-paper';
 
+import FilterIcon from '@assets/icons/filter-square.svg';
+import { AulaCard } from '@/components/AulaCard';
+import { AulaSelector, type OpcaoAula } from '@/components/AulaSelector';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { DomingoCard, type LinhaDomingo } from '@/components/DomingoCard';
 import { FilterChips, type ChipOption } from '@/components/FilterChips';
-import { GastoCard } from '@/components/GastoCard';
-import { ResumoTrimestre } from '@/components/ResumoTrimestre';
-import { TrimestreCard } from '@/components/TrimestreCard';
-import { TurmaTrimestreCard } from '@/components/TurmaTrimestreCard';
+import { FilterMenu, useFiltroDeFaixaEtaria, useFiltroDePeriodo } from '@/components/FilterMenu';
+import { PeriodoCard } from '@/components/PeriodoCard';
+import { PeriodoDialog } from '@/components/PeriodoDialog';
+import { ResumoPeriodo } from '@/components/ResumoPeriodo';
+import { TurmaPeriodoCard } from '@/components/TurmaPeriodoCard';
 import { useEscola } from '@/data/EscolaContext';
-import { CATEGORIAS_GASTO, gastosDoTrimestre, totalGastos } from '@/data/gastos';
 import {
-  bloqueioDo,
-  compararTrimestres,
-  deslocarTrimestre,
-  domingosDoTrimestre,
-  ehRetroativo,
-  fechamentoDe,
-  fimTrimestre,
-  hojeIso,
-  labelTrimestre,
-  situacaoDoDomingo,
+  aulaLancada,
+  aulasDoPeriodo,
+  dataNumerica,
+  dataPorExtenso,
+  descricaoDoIntervalo,
+  nomeDaAula,
+  situacaoDaAula,
+  situacaoDoPeriodo,
   somar,
-  trimestreDaData,
-  trimestreDe,
-  turmasDoRelatorio,
-  type Lancamento,
-  type Trimestre,
+  turmasDaAula,
+  type Aula,
 } from '@/data/relatorio';
+import { useConsulta } from '@/data/useConsulta';
 import { colors, fonts } from '@/theme';
-import { formatBRL } from '@/utils/currency';
 
-type Visao = 'domingos' | 'turmas' | 'gastos';
+type Visao = 'aulas' | 'turmas';
 
 const VISOES: ChipOption<Visao>[] = [
-  { value: 'domingos', label: 'Por domingo' },
+  { value: 'aulas', label: 'Por aula' },
   { value: 'turmas', label: 'Por turma' },
-  { value: 'gastos', label: 'Gastos' },
 ];
 
+type Confirmacao = { tipo: 'fechar' } | { tipo: 'reabrir' } | { tipo: 'excluir'; aula: Aula } | null;
+
+/** A partir desta largura (tablet, navegador) os cards ficam lado a lado. */
+const LARGURA_DUAS_COLUNAS = 840;
+
 /**
- * Relatório da EBD: cada domingo recebe os dados de cada turma
- * (matriculados, presentes, visitantes, total, bíblias, revistas e ofertas)
- * e o trimestre é fechado no fim — depois disso, só consulta.
+ * Relatórios da EBD (regras em `src/data/relatorio.ts` e `src/data/gastos.ts`).
+ *
+ * O FILTRO é o mesmo da Home (período + faixa etária):
+ * - "Período: <nome>" (padrão = o atual) = GESTÃO do período de aulas: seletor com status,
+ *   fechar/reabrir, editar (inclusive a quantidade de aulas) e "Novo período". As aulas nascem
+ *   com o período (Aula 01..N, sem data); a combo começa na próxima aula a lançar;
+ * - dia, semana, mês, ano ou faixa de datas = CONSULTA das aulas dessas datas (de qualquer
+ *   período), sem criar aulas nem fechar;
+ * - faixa etária = só as turmas dela nas aulas, nas somas e na visão por turma (o balanço de
+ *   gastos é da escola toda e some com a faixa).
+ * Abaixo: card de balanço (ofertas − gastos do servidor), "Por aula" (cada turma + o Relatório
+ * Final do Dia) e "Por turma". Período fechado = só consulta.
  */
 export default function RelatoriosScreen() {
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const largo = width >= LARGURA_DUAS_COLUNAS;
   const {
     turmas,
+    periodos,
     aulas,
-    fechamentos,
-    fecharTrimestre,
-    retroativosLiberados,
-    definirRetroativo,
-    gastos,
+    relatorios,
+    carregandoRelatorio,
+    erroRelatorio,
+    recarregarCadastros,
+    definirStatusPeriodo,
+    excluirAula,
+    consultarBalanco,
     aviso,
     avisar,
     limparAviso,
   } = useEscola();
 
-  const hoje = hojeIso();
-  const atual = trimestreDe(new Date());
-  const [trimestre, setTrimestre] = useState<Trimestre>(atual);
-  const [visao, setVisao] = useState<Visao>('domingos');
-  const [confirmarFechamento, setConfirmarFechamento] = useState(false);
-  const [confirmarRetroativo, setConfirmarRetroativo] = useState(false);
+  const filtro = useFiltroDePeriodo();
+  const filtroFaixa = useFiltroDeFaixaEtaria();
+  const [aulaEscolhida, setAulaEscolhida] = useState<string | null>(null);
+  const [visao, setVisao] = useState<Visao>('aulas');
+  const [confirmacao, setConfirmacao] = useState<Confirmacao>(null);
+  const [dialogoPeriodo, setDialogoPeriodo] = useState<'novo' | 'editar' | null>(null);
+  const [ocupado, setOcupado] = useState(false);
 
-  // Navegação: do trimestre mais antigo com dados até o atual.
-  const primeiro = aulas
-    .map((a) => trimestreDaData(a.data))
-    .reduce((menor, t) => (compararTrimestres(t, menor) < 0 ? t : menor), atual);
+  // Filtro num período de aulas = gestão daquele período; senão = consulta pelas datas.
+  const periodo = filtro.periodoAula ?? undefined;
+  const intervalo = filtro.intervalo;
 
-  const fechamento = fechamentoDe(trimestre, fechamentos);
-  const editavel = !fechamento;
-  const bloqueio = bloqueioDo(trimestre, fechamentos, retroativosLiberados);
-  // O botão de liberação só existe nos trimestres anteriores ao atual que ainda estão abertos.
-  const retroativo = editavel && ehRetroativo(trimestre);
-  const turmasDoTrimestre = turmasDoRelatorio(trimestre, turmas, fechamentos);
-  const todosDomingos = domingosDoTrimestre(trimestre);
-  // Mais recente primeiro; domingos futuros ainda não podem ser lançados.
-  const domingos = todosDomingos.filter((d) => d <= hoje).reverse();
-  const futuros = todosDomingos.length - domingos.length;
-
-  const aulaPorData = useMemo(() => new Map(aulas.map((a) => [a.data, a])), [aulas]);
-  const linhasDo = (data: string): LinhaDomingo[] =>
-    turmasDoTrimestre.map((turma) => ({ turma, lancamento: aulaPorData.get(data)?.registros[turma.id] ?? null }));
-
-  const linhasPorDomingo = domingos.map((data) => ({ data, linhas: linhasDo(data) }));
-  const lancamentos = linhasPorDomingo.flatMap(({ linhas }) =>
-    linhas.map((l) => l.lancamento).filter((l): l is Lancamento => !!l),
+  // GET /financial/balance?lesson_period_id= | ?start_date=&end_date=
+  const balanco = useConsulta(periodo ? `p:${periodo.id}` : `i:${intervalo.inicio}:${intervalo.fim}`, () =>
+    periodo ? consultarBalanco({ periodoId: periodo.id }) : consultarBalanco({ intervalo }),
   );
-  const situacoes = linhasPorDomingo.map(({ linhas }) =>
-    situacaoDoDomingo(linhas.filter((l) => l.lancamento).length, linhas.length),
+
+  const escolherPeriodo = (id: string | null) => {
+    filtro.escolherPeriodoAula(id || null);
+    setAulaEscolhida(null);
+  };
+
+  const dialogoDePeriodo = dialogoPeriodo ? (
+    <PeriodoDialog
+      periodo={dialogoPeriodo === 'editar' ? periodo : undefined}
+      onDismiss={() => setDialogoPeriodo(null)}
+      onSalvo={(salvo, mensagem) => {
+        setDialogoPeriodo(null);
+        escolherPeriodo(salvo.id);
+        avisar('relatorios', mensagem);
+      }}
+      onExcluido={(mensagem) => {
+        setDialogoPeriodo(null);
+        escolherPeriodo(null);
+        avisar('relatorios', mensagem);
+      }}
+    />
+  ) : null;
+
+  const snackbar = (
+    <Snackbar
+      key={aviso?.id}
+      visible={aviso?.area === 'relatorios'}
+      onDismiss={limparAviso}
+      duration={3000}
+      style={styles.snackbar}
+    >
+      {aviso?.area === 'relatorios' ? aviso.mensagem : ''}
+    </Snackbar>
   );
-  const completos = situacoes.filter((s) => s === 'completo').length;
-  const aulasLancadas = situacoes.filter((s) => s !== 'pendente').length;
-  const incompletos = todosDomingos.length - completos;
-  const podeFechar = editavel && hoje > fimTrimestre(trimestre);
 
-  const abrirDomingo = (data: string) => router.push(`/relatorios/${data}`);
+  if (carregandoRelatorio || erroRelatorio) {
+    return (
+      <View style={[styles.container, styles.centro]}>
+        <StatusBar style="dark" />
+        {erroRelatorio ? (
+          <>
+            <Icon source="cloud-alert-outline" size={36} color={colors.subtext} />
+            <Text style={styles.emptyText}>{erroRelatorio}</Text>
+            <Button mode="outlined" onPress={recarregarCadastros} textColor={colors.primary} style={styles.outlined}>
+              Tentar de novo
+            </Button>
+          </>
+        ) : (
+          <ActivityIndicator color={colors.primary} accessibilityLabel="Carregando relatórios" />
+        )}
+      </View>
+    );
+  }
 
-  // Gastos do trimestre: abatidos das ofertas (saldo no resumo).
-  const gastosTrimestre = gastosDoTrimestre(trimestre, gastos);
-  const totalGastosTrimestre = totalGastos(gastosTrimestre);
-  const porCategoria = CATEGORIAS_GASTO.map((c) => ({
-    ...c,
-    total: totalGastos(gastosTrimestre.filter((g) => g.categoria === c.value)),
-  })).filter((c) => c.total > 0);
-  // Gasto novo: hoje no trimestre atual; último dia nos anteriores.
-  const lancarGasto = () =>
-    router.push({
-      pathname: '/relatorios/gastos/novo',
-      params: { data: compararTrimestres(trimestre, atual) < 0 ? fimTrimestre(trimestre) : hoje },
-    });
+  // Nenhum período cadastrado: o primeiro passo é definir o período de aulas.
+  if (periodos.length === 0) {
+    return (
+      <View style={[styles.container, styles.centro]}>
+        <StatusBar style="dark" />
+        <Icon source="calendar-range" size={40} color={colors.primary} />
+        <Text style={styles.vazioTitulo} accessibilityRole="header">
+          Nenhum período de aulas
+        </Text>
+        <Text style={styles.emptyText}>
+          Cadastre o período (nome, datas e quantidade de aulas) para lançar as aulas, as ofertas e os gastos.
+        </Text>
+        <Button
+          mode="contained"
+          icon="calendar-plus"
+          onPress={() => setDialogoPeriodo('novo')}
+          buttonColor={colors.primary}
+          textColor={colors.white}
+          style={styles.botaoPrimeiro}
+          labelStyle={styles.botaoLabel}
+        >
+          Cadastrar período de aulas
+        </Button>
+        {dialogoDePeriodo}
+        {snackbar}
+      </View>
+    );
+  }
+
+  const statusDoPeriodo = new Map(periodos.map((p) => [p.id, p.status]));
+  const fechadoDa = (a: Aula) => statusDoPeriodo.get(a.periodoId) === 'fechado';
+  const fechado = periodo?.status === 'fechado';
+  const futuro = !!periodo && situacaoDoPeriodo(periodo) === 'futuro';
+
+  // Aulas mostradas: as do período escolhido ou as das datas do filtro (de qualquer período).
+  const aulasV = periodo
+    ? aulasDoPeriodo(periodo.id, aulas)
+    : aulas
+        .filter((a) => !!a.data && a.data >= intervalo.inicio && a.data <= intervalo.fim)
+        .sort((a, b) => (a.data ?? '').localeCompare(b.data ?? ''));
+  // Padrão: no período aberto, a PRÓXIMA aula a lançar; senão a última.
+  const proximaALancar = periodo && !fechado ? aulasV.find((a) => !aulaLancada(a, relatorios)) : undefined;
+  const aula = aulasV.find((a) => a.id === aulaEscolhida) ?? proximaALancar ?? aulasV[aulasV.length - 1];
+
+  const turmasF = turmas.filter(filtroFaixa.inclui);
+  const linhasDe = (a: Aula, lista = turmasF) => turmasDaAula(a.id, !fechadoDa(a), lista, relatorios);
+
+  const idsAulas = new Set(aulasV.map((a) => a.id));
+  const idsTurmas = new Set(turmasF.map((t) => t.id));
+  const relatoriosV = relatorios.filter((r) => idsAulas.has(r.aulaId) && idsTurmas.has(r.turmaId));
+  const opcoesAulas: OpcaoAula[] = aulasV.map((a) => {
+    const linhas = linhasDe(a);
+    const lancadas = linhas.filter((l) => l.lancamento).length;
+    return {
+      aula: a,
+      situacao: situacaoDaAula(lancadas, linhas.length, a.semAula),
+      lancadas,
+      total: linhas.length,
+      fechado: fechadoDa(a),
+    };
+  });
+  // Dia sem aula fica fora das contas (não é aula pendente nem lançada).
+  const aulasQueHouve = aulasV.filter((a) => !a.semAula).length;
+  const aulasLancadas = opcoesAulas.filter((o) => o.situacao === 'completo' || o.situacao === 'parcial').length;
+  // Progresso e aviso do fechamento contam TODAS as turmas (o fechamento vale para a escola toda).
+  const completasTodas = aulasV.filter((a) => {
+    const linhas = linhasDe(a, turmas);
+    return situacaoDaAula(linhas.filter((l) => l.lancamento).length, linhas.length, a.semAula) === 'completo';
+  }).length;
+  const incompletas = aulasQueHouve - completasTodas;
+
+  // "Por turma": turmas com lançamento nas aulas mostradas e, no período aberto, as ativas.
+  const idsComLancamento = new Set(relatoriosV.map((r) => r.turmaId));
+  const turmasDaVisao = turmasF
+    .filter((t) => idsComLancamento.has(t.id) || (!!periodo && !fechado && t.ativa))
+    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const dataDaAula = new Map(aulasV.map((a) => [a.id, a.data]));
+
+  const abrirAula = (id: string) => router.push(`/relatorios/aula/${id}`);
+  const abrirGastos = () =>
+    router.push(
+      periodo
+        ? { pathname: '/relatorios/gastos', params: { periodo: periodo.id } }
+        : { pathname: '/relatorios/gastos', params: { inicio: intervalo.inicio, fim: intervalo.fim } },
+    );
+
+  const filtroPadrao = filtro.periodo === 'periodo' && filtroFaixa.todas;
+  const limparFiltros = () => {
+    escolherPeriodo(null);
+    filtroFaixa.limpar();
+  };
+
+  const confirmar = async () => {
+    if (!confirmacao) return;
+    setOcupado(true);
+    if (confirmacao.tipo === 'excluir') {
+      const r = await excluirAula(confirmacao.aula.id);
+      avisar('relatorios', r.ok ? `${nomeDaAula(confirmacao.aula)} excluída.` : r.erro);
+      if (r.ok) setAulaEscolhida(null);
+    } else if (periodo) {
+      const status = confirmacao.tipo === 'fechar' ? 'fechado' : 'aberto';
+      const r = await definirStatusPeriodo(periodo.id, status);
+      avisar(
+        'relatorios',
+        r.ok ? `Período "${periodo.nome}" ${status === 'fechado' ? 'fechado' : 'reaberto'}.` : r.erro,
+      );
+    }
+    setOcupado(false);
+    setConfirmacao(null);
+  };
+
+  const cartaoDoTopo = periodo ? (
+    <PeriodoCard
+      periodo={periodo}
+      periodos={periodos}
+      onEscolher={escolherPeriodo}
+      completas={completasTodas}
+      totalAulas={aulasQueHouve}
+      onNovo={() => setDialogoPeriodo('novo')}
+      onEditar={() => setDialogoPeriodo('editar')}
+      onFechar={() => setConfirmacao({ tipo: 'fechar' })}
+      onReabrir={() => setConfirmacao({ tipo: 'reabrir' })}
+      ocupado={ocupado}
+      style={largo ? styles.colunaCard : undefined}
+    />
+  ) : (
+    // Consulta por datas: sem gestão de período (criar aula, fechar, editar).
+    <View style={[styles.consulta, largo && styles.colunaCard]}>
+      <View style={styles.consultaTopo}>
+        <View style={styles.consultaIcone}>
+          <Icon source="calendar-search" size={22} color={colors.primary} />
+        </View>
+        <View style={styles.flex}>
+          <Text style={styles.consultaOverline}>Consulta por datas</Text>
+          <Text style={styles.consultaTitulo} numberOfLines={1} accessibilityRole="header">
+            {filtro.rotulo}
+          </Text>
+          <Text style={styles.consultaCaption} numberOfLines={2}>
+            {descricaoDoIntervalo(intervalo)} · {aulasV.length} {aulasV.length === 1 ? 'aula' : 'aulas'}
+          </Text>
+        </View>
+      </View>
+      <View style={styles.avisoClaro}>
+        <Icon source="information-outline" size={16} color={colors.subtext} />
+        <Text style={styles.avisoClaroTexto}>
+          Para criar aulas, fechar ou editar, escolha um período de aulas no filtro.
+        </Text>
+      </View>
+      <Button
+        mode="outlined"
+        icon="calendar-range"
+        onPress={() => escolherPeriodo(null)}
+        textColor={colors.primary}
+        style={styles.outlined}
+        labelStyle={styles.botaoLabel}
+      >
+        Ver período de aulas atual
+      </Button>
+    </View>
+  );
 
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
       <ScrollView contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 20) + 20 }]}>
-        <Text style={styles.title} accessibilityRole="header">
-          Relatórios
-        </Text>
-        <Text style={styles.summary}>Lançamento por aula · fechamento trimestral</Text>
-
-        <TrimestreCard
-          trimestre={trimestre}
-          fechamento={fechamento}
-          completos={completos}
-          totalDomingos={todosDomingos.length}
-          podeVoltar={compararTrimestres(trimestre, primeiro) > 0}
-          podeAvancar={compararTrimestres(trimestre, atual) < 0}
-          onVoltar={() => setTrimestre((t) => deslocarTrimestre(t, -1))}
-          onAvancar={() => setTrimestre((t) => deslocarTrimestre(t, 1))}
-          podeFechar={podeFechar}
-          onFechar={() => setConfirmarFechamento(true)}
-          retroativo={retroativo}
-          retroativoLiberado={retroativo && !bloqueio}
-          onLiberarRetroativo={() => setConfirmarRetroativo(true)}
-          onBloquearRetroativo={() => {
-            definirRetroativo(trimestre, false);
-            avisar('relatorios', `Lançamentos do ${labelTrimestre(trimestre)} bloqueados.`);
-          }}
-        />
-
-        <ResumoTrimestre totais={somar(lancamentos)} aulas={aulasLancadas} gastos={totalGastosTrimestre} />
-
-        <FilterChips
-          options={VISOES}
-          value={visao}
-          onChange={setVisao}
-          accessibilityLabel="Forma de visualizar o relatório"
-          style={styles.chips}
-        />
-
-        <View style={styles.list}>
-          {visao === 'gastos' ? (
-            <>
-              {fechamento ? (
-                <View style={styles.lockRow}>
-                  <Icon source="lock-outline" size={16} color={colors.subtext} />
-                  <Text style={styles.lockText}>Trimestre fechado — gastos somente para consulta.</Text>
-                </View>
-              ) : (
-                <Button
-                  mode="contained"
-                  icon="plus"
-                  onPress={lancarGasto}
-                  buttonColor={colors.primary}
-                  textColor={colors.white}
-                  style={styles.novoGasto}
-                  labelStyle={styles.novoGastoLabel}
-                >
-                  Lançar gasto
-                </Button>
-              )}
-              {porCategoria.length > 0 ? (
-                <Text style={styles.categorias}>
-                  {porCategoria.map((c) => `${c.label} ${formatBRL(c.total)}`).join(' · ')}
-                </Text>
-              ) : null}
-              {gastosTrimestre.length === 0 ? (
-                <View style={styles.empty}>
-                  <Icon source="receipt-text-outline" size={32} color={colors.subtext} />
-                  <Text style={styles.emptyText}>Nenhum gasto lançado neste trimestre.</Text>
-                </View>
-              ) : (
-                gastosTrimestre.map((g) => (
-                  <GastoCard
-                    key={g.id}
-                    gasto={g}
-                    onPress={fechamento ? undefined : () => router.push(`/relatorios/gastos/${g.id}`)}
-                  />
-                ))
-              )}
-            </>
-          ) : turmasDoTrimestre.length === 0 ? (
-            <View style={styles.empty}>
-              <Icon source="google-classroom" size={32} color={colors.subtext} />
-              <Text style={styles.emptyText}>Nenhuma turma ativa. Cadastre turmas na aba Turmas.</Text>
+        <View style={[styles.pagina, largo && styles.paginaLarga]}>
+          <View style={styles.cabecalho}>
+            <View style={styles.flex}>
+              <Text style={styles.title} accessibilityRole="header">
+                Relatórios
+              </Text>
+              <Text style={styles.summary}>Lançamento por aula · fechamento por período de aulas</Text>
             </View>
-          ) : visao === 'domingos' ? (
-            linhasPorDomingo.map(({ data, linhas }) => (
-              <DomingoCard
-                key={data}
-                data={data}
-                linhas={linhas}
-                bloqueio={bloqueio}
-                onAbrir={() => abrirDomingo(data)}
+            <View style={styles.filtroBotao}>
+              <FilterMenu
+                Icon={FilterIcon}
+                label="Filtrar relatórios por período e faixa etária"
+                secoes={[filtro.secao('Período'), filtroFaixa.secao()]}
               />
-            ))
-          ) : (
-            turmasDoTrimestre.map((turma) => (
-              <TurmaTrimestreCard
-                key={turma.id}
-                turma={turma}
-                totalDomingos={domingos.length}
-                lancamentos={domingos
-                  .map((d) => aulaPorData.get(d)?.registros[turma.id])
-                  .filter((l): l is Lancamento => !!l)}
-              />
-            ))
-          )}
+            </View>
+          </View>
 
-          {visao === 'domingos' && futuros > 0 ? (
-            <Text style={styles.footnote}>
-              {futuros === 1 ? 'Falta 1 domingo' : `Faltam ${futuros} domingos`} para terminar o trimestre.
+          {/* Filtro ativo (o mesmo texto da Home) + atalho para voltar ao padrão. */}
+          <View style={styles.filtroAtivo}>
+            <Icon source="filter-variant" size={16} color={colors.primary} />
+            <Text style={styles.filtroAtivoTexto} numberOfLines={2}>
+              {filtro.rotulo} · {filtro.descricao}
+              {filtroFaixa.nome ? ` · ${filtroFaixa.nome}` : ''}
             </Text>
-          ) : null}
-          {visao === 'turmas' && turmasDoTrimestre.length > 0 ? (
-            <Text style={styles.footnote}>
-              Somas do trimestre. Matriculados = alunos ativos no último domingo lançado.
-            </Text>
-          ) : null}
+            {filtroPadrao ? null : (
+              <Button
+                compact
+                mode="text"
+                icon="close"
+                onPress={limparFiltros}
+                textColor={colors.primary}
+                labelStyle={styles.limparLabel}
+                accessibilityLabel="Limpar filtros e voltar ao período de aulas atual"
+              >
+                Limpar
+              </Button>
+            )}
+          </View>
+
+          <View style={[styles.topo, largo && styles.topoLargo]}>
+            {cartaoDoTopo}
+            <ResumoPeriodo
+              totais={somar(relatoriosV)}
+              aulas={aulasLancadas}
+              balanco={balanco.dado}
+              erroBalanco={balanco.erro}
+              onTentarDeNovo={balanco.tentarDeNovo}
+              onGastos={abrirGastos}
+              escopo={periodo ? 'periodo' : 'intervalo'}
+              faixaEtaria={filtroFaixa.nome}
+              style={largo ? styles.colunaCard : undefined}
+            />
+          </View>
+
+          <FilterChips
+            options={VISOES}
+            value={visao}
+            onChange={setVisao}
+            accessibilityLabel="Forma de visualizar o relatório"
+            style={styles.chips}
+          />
+
+          <View style={styles.list}>
+            {visao === 'aulas' ? (
+              <>
+                {periodo && !fechado && futuro ? (
+                  <View style={styles.aviso}>
+                    <Icon source="calendar-clock" size={18} color={colors.primary} />
+                    <Text style={styles.avisoTexto}>
+                      Este período começa em {dataNumerica(periodo.inicio)}: as aulas podem ser lançadas a partir dessa
+                      data.
+                    </Text>
+                  </View>
+                ) : null}
+
+                {aulasV.length === 0 || !aula ? (
+                  <View style={styles.empty}>
+                    <Icon source="calendar-blank-outline" size={32} color={colors.subtext} />
+                    <Text style={styles.emptyText}>
+                      {!periodo
+                        ? 'Nenhuma aula lançada nestas datas.'
+                        : fechado
+                          ? 'Este período foi fechado sem aulas.'
+                          : 'Este período ainda não tem aulas. Informe quantas aulas ele terá.'}
+                    </Text>
+                    {periodo && !fechado ? (
+                      <Button
+                        mode="contained"
+                        icon="counter"
+                        onPress={() => setDialogoPeriodo('editar')}
+                        buttonColor={colors.primary}
+                        textColor={colors.white}
+                        style={styles.botaoPrimeiro}
+                        labelStyle={styles.botaoLabel}
+                      >
+                        Definir quantidade de aulas
+                      </Button>
+                    ) : null}
+                  </View>
+                ) : (
+                  <>
+                    <AulaSelector
+                      opcoes={opcoesAulas}
+                      value={aula.id}
+                      onChange={setAulaEscolhida}
+                      fechado={fechadoDa(aula)}
+                    />
+                    <AulaCard
+                      key={aula.id}
+                      aula={aula}
+                      linhas={linhasDe(aula)}
+                      fechado={fechadoDa(aula)}
+                      cabecalho={false}
+                      onAbrir={() => abrirAula(aula.id)}
+                      onExcluir={() => setConfirmacao({ tipo: 'excluir', aula })}
+                    />
+                    {!fechadoDa(aula) && turmas.every((t) => !t.ativa) ? (
+                      <Text style={styles.footnote}>Nenhuma turma ativa. Cadastre turmas na aba Turmas.</Text>
+                    ) : filtroFaixa.nome ? (
+                      <Text style={styles.footnote}>
+                        Mostrando só as turmas da faixa “{filtroFaixa.nome}” (o total do dia soma só elas).
+                      </Text>
+                    ) : null}
+                  </>
+                )}
+              </>
+            ) : turmasDaVisao.length === 0 ? (
+              <View style={styles.empty}>
+                <Icon source="google-classroom" size={32} color={colors.subtext} />
+                <Text style={styles.emptyText}>
+                  {!periodo
+                    ? 'Nenhuma turma lançada nestas datas.'
+                    : fechado
+                      ? 'Nenhuma turma lançada neste período.'
+                      : filtroFaixa.nome
+                        ? 'Nenhuma turma ativa nesta faixa etária.'
+                        : 'Nenhuma turma ativa. Cadastre turmas na aba Turmas.'}
+                </Text>
+              </View>
+            ) : (
+              <>
+                <View style={[styles.grade, largo && styles.gradeLarga]}>
+                  {turmasDaVisao.map((turma) => (
+                    <View key={turma.id} style={largo ? styles.gradeItemLargo : undefined}>
+                      <TurmaPeriodoCard
+                        turma={turma}
+                        totalAulas={aulasQueHouve}
+                        lancamentos={relatoriosV
+                          .filter((r) => r.turmaId === turma.id)
+                          .sort((a, b) =>
+                            (dataDaAula.get(b.aulaId) ?? '').localeCompare(dataDaAula.get(a.aulaId) ?? ''),
+                          )}
+                      />
+                    </View>
+                  ))}
+                </View>
+                <Text style={styles.footnote}>
+                  {periodo ? 'Somas do período.' : 'Somas das aulas destas datas.'} Matriculados = alunos da chamada na
+                  aula mais recente lançada.
+                </Text>
+              </>
+            )}
+          </View>
         </View>
       </ScrollView>
 
       <ConfirmDialog
-        visible={confirmarFechamento}
-        title={`Fechar o ${labelTrimestre(trimestre)}?`}
+        visible={confirmacao?.tipo === 'fechar'}
+        title={`Fechar o período "${periodo?.nome ?? ''}"?`}
         message={
-          'Depois de fechado, nenhum domingo deste trimestre poderá ser lançado ou alterado.' +
-          (incompletos > 0
-            ? ` Atenção: ${incompletos} ${incompletos === 1 ? 'domingo está' : 'domingos estão'} sem lançamento completo.`
+          'Depois de fechado, nenhuma aula ou gasto deste período poderá ser lançado ou alterado (dá para reabrir depois).' +
+          (incompletas > 0
+            ? ` Atenção: ${incompletas} ${incompletas === 1 ? 'aula está' : 'aulas estão'} sem lançamento completo.`
             : '')
         }
         confirmLabel="Fechar"
         cancelLabel="Cancelar"
         destructive
-        onDismiss={() => setConfirmarFechamento(false)}
-        onConfirm={() => {
-          fecharTrimestre(trimestre, turmasDoTrimestre);
-          avisar('relatorios', `${labelTrimestre(trimestre)} fechado.`);
-          setConfirmarFechamento(false);
-        }}
+        onDismiss={() => !ocupado && setConfirmacao(null)}
+        onConfirm={confirmar}
       />
 
       <ConfirmDialog
-        visible={confirmarRetroativo}
-        title="Deseja realizar lançamentos retroativos?"
-        message={`Os domingos do ${labelTrimestre(trimestre)} poderão ser lançados e alterados até o trimestre ser fechado ou bloqueado de novo.`}
-        confirmLabel="Sim"
-        cancelLabel="Não"
-        onDismiss={() => setConfirmarRetroativo(false)}
-        onConfirm={() => {
-          definirRetroativo(trimestre, true);
-          avisar('relatorios', `Lançamentos retroativos liberados no ${labelTrimestre(trimestre)}.`);
-          setConfirmarRetroativo(false);
-        }}
+        visible={confirmacao?.tipo === 'reabrir'}
+        title={`Reabrir o período "${periodo?.nome ?? ''}"?`}
+        message="As aulas e os gastos deste período voltam a aceitar lançamentos e alterações até ele ser fechado de novo."
+        confirmLabel="Reabrir"
+        cancelLabel="Cancelar"
+        onDismiss={() => !ocupado && setConfirmacao(null)}
+        onConfirm={confirmar}
       />
 
-      <Snackbar
-        key={aviso?.id}
-        visible={aviso?.area === 'relatorios'}
-        onDismiss={limparAviso}
-        duration={3000}
-        style={styles.snackbar}
-      >
-        {aviso?.area === 'relatorios' ? aviso.mensagem : ''}
-      </Snackbar>
+      <ConfirmDialog
+        visible={confirmacao?.tipo === 'excluir'}
+        title={confirmacao?.tipo === 'excluir' ? `Excluir a ${nomeDaAula(confirmacao.aula)}?` : ''}
+        message={
+          confirmacao?.tipo === 'excluir'
+            ? `A ${nomeDaAula(confirmacao.aula)}${confirmacao.aula.data ? ` (${dataPorExtenso(confirmacao.aula.data)})` : ''} ainda não tem lançamentos. O período fica com uma aula a menos e as seguintes sobem uma posição.`
+            : undefined
+        }
+        confirmLabel="Excluir"
+        cancelLabel="Cancelar"
+        destructive
+        onDismiss={() => !ocupado && setConfirmacao(null)}
+        onConfirm={confirmar}
+      />
+
+      {filtro.dialogo}
+      {dialogoDePeriodo}
+      {snackbar}
     </View>
   );
 }
@@ -291,9 +532,35 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
+  flex: {
+    flex: 1,
+  },
+  centro: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    paddingHorizontal: 32,
+  },
   content: {
     paddingHorizontal: 20,
     paddingBottom: 32,
+  },
+  // Largura máxima de leitura: no tablet/navegador o conteúdo fica centralizado.
+  pagina: {
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+  },
+  paginaLarga: {
+    maxWidth: 1120,
+  },
+  cabecalho: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  filtroBotao: {
+    paddingTop: 6,
   },
   title: {
     fontFamily: fonts.nunitoSemiBold,
@@ -307,12 +574,112 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.subtext,
   },
+  filtroAtivo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 36,
+    marginTop: 10,
+    paddingLeft: 12,
+    paddingRight: 4,
+    borderRadius: 18,
+    backgroundColor: colors.navActive,
+  },
+  filtroAtivoTexto: {
+    flex: 1,
+    paddingVertical: 8,
+    fontFamily: fonts.interMedium,
+    fontSize: 12,
+    color: colors.primary,
+  },
+  limparLabel: {
+    fontFamily: fonts.interSemiBold,
+    fontSize: 12,
+    letterSpacing: 0,
+    marginHorizontal: 8,
+  },
+  topo: {},
+  topoLargo: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 16,
+  },
+  colunaCard: {
+    flex: 1,
+    flexBasis: 0,
+    marginTop: 16,
+  },
+  consulta: {
+    gap: 12,
+    marginTop: 16,
+    padding: 16,
+    borderRadius: 24,
+    backgroundColor: colors.white,
+    boxShadow: `0 4px 16px ${colors.shadow}`,
+  },
+  consultaTopo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  consultaIcone: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.navActive,
+  },
+  consultaOverline: {
+    fontFamily: fonts.interMedium,
+    fontSize: 11,
+    color: colors.subtext,
+  },
+  consultaTitulo: {
+    fontFamily: fonts.nunitoBold,
+    fontSize: 19,
+    color: colors.black,
+  },
+  consultaCaption: {
+    fontFamily: fonts.interRegular,
+    fontSize: 12,
+    color: colors.subtext,
+  },
+  avisoClaro: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  avisoClaroTexto: {
+    flex: 1,
+    fontFamily: fonts.interRegular,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.subtext,
+  },
+  vazioTitulo: {
+    fontFamily: fonts.nunitoBold,
+    fontSize: 20,
+    color: colors.black,
+  },
   chips: {
     marginTop: 18,
   },
   list: {
     gap: 12,
     marginTop: 14,
+  },
+  grade: {
+    gap: 12,
+  },
+  gradeLarga: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 16,
+  },
+  gradeItemLargo: {
+    width: '49%',
   },
   empty: {
     alignItems: 'center',
@@ -325,31 +692,34 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.subtext,
   },
-  novoGasto: {
+  outlined: {
     alignSelf: 'center',
     borderRadius: 30,
+    borderColor: colors.primary,
   },
-  novoGastoLabel: {
+  botaoPrimeiro: {
+    marginTop: 4,
+    borderRadius: 30,
+  },
+  botaoLabel: {
     fontFamily: fonts.nunitoBold,
     fontSize: 15,
     letterSpacing: 0,
   },
-  categorias: {
-    textAlign: 'center',
-    fontFamily: fonts.interRegular,
-    fontSize: 12,
-    color: colors.subtext,
-  },
-  lockRow: {
+  aviso: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
+    gap: 10,
+    padding: 12,
+    borderRadius: 16,
+    backgroundColor: colors.navActive,
   },
-  lockText: {
+  avisoTexto: {
+    flex: 1,
     fontFamily: fonts.interRegular,
     fontSize: 12,
-    color: colors.subtext,
+    lineHeight: 17,
+    color: colors.primary,
   },
   footnote: {
     marginTop: 4,

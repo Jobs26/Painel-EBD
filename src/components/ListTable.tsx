@@ -57,6 +57,8 @@ type ListRowProps = {
   onEdit: () => void;
   onLink: () => void;
   onToggle: () => void;
+  /** Vínculo não permitido agora (ex.: aluno já tem turma): ícone esmaecido; o toque só explica o motivo. */
+  linkBlocked?: boolean;
 };
 
 /** Linha com as 3 ações: editar, vincular e ativar/desativar (soft delete). */
@@ -71,6 +73,7 @@ export function ListRow({
   onEdit,
   onLink,
   onToggle,
+  linkBlocked = false,
 }: ListRowProps) {
   return (
     <View style={[styles.row, last && styles.lastRow]}>
@@ -90,8 +93,10 @@ export function ListRow({
       <RowAction label={`Editar ${label}`} onPress={onEdit}>
         <EditIcon />
       </RowAction>
-      <RowAction label={`Vincular ${label}`} disabled={!active} onPress={onLink}>
-        <LinkChainIcon />
+      <RowAction label={`Vincular ${label}${linkBlocked ? ' (já vinculado)' : ''}`} disabled={!active} onPress={onLink}>
+        <View style={linkBlocked && styles.disabled}>
+          <LinkChainIcon />
+        </View>
       </RowAction>
       <RowAction label={`${label}: ${active ? 'ativo' : 'inativo'}`} role="switch" checked={active} onPress={onToggle}>
         <View style={!active && styles.toggleOff}>

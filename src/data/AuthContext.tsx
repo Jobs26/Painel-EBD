@@ -34,10 +34,20 @@ type AuthContextValue = {
   reenviarConfirmacao: (email: string) => Promise<Resultado>;
   /** Sempre "dá certo" para e-mail inexistente (resposta genérica); só falha por limite/rede. */
   pedirRecuperacao: (email: string) => Promise<Resultado>;
+  /** Troca a senha pelo código do e-mail e encerra as sessões: o usuário entra de novo com a senha nova. */
   redefinirSenha: (email: string, codigo: string, novaSenha: string) => Promise<Resultado>;
   atualizarUsuario: (dados: Omit<Usuario, 'email'>) => Promise<Resultado>;
+  /** Perfil → Alterar senha, etapa 1: o Supabase envia o código de 6 dígitos ao e-mail do usuário logado. */
+  enviarCodigoSenha: () => Promise<Resultado>;
+  /** Etapa 2: confere o código no servidor (sem gastá-lo). `pedirOutro`: vencido/bloqueado, só com um código novo. */
+  conferirCodigoSenha: (codigo: string) => Promise<Resultado | { ok: false; erro: string; pedirOutro: boolean }>;
+  /** Etapa 3: confere a senha atual, troca a senha e encerra as outras sessões da conta. */
+  alterarSenha: (dados: { atual: string; nova: string; codigo: string }) => Promise<ResultadoAlterarSenha>;
   sair: () => Promise<void>;
 };
+
+/** `campo`: onde mostrar o erro na tela de alterar senha. */
+export type ResultadoAlterarSenha = { ok: true } | { ok: false; erro: string; campo: 'atual' | 'nova' | 'codigo' | 'geral' };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
@@ -53,8 +63,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [perfil, setPerfil] = useState<{ id: string; usuario: Usuario } | null>(null);
-  // Durante a redefinição, o código cria uma sessão antes da senha nova ser gravada;
-  // isso segura o redirecionamento para a Home até o fim (ou desfaz a sessão se falhar).
+  // Durante a redefinição, o código cria uma sessão temporária (necessária para gravar a
+  // senha nova); isso impede que ela leve para a Home. No fim a sessão é sempre encerrada.
   const [redefinindo, setRedefinindo] = useState(false);
   // Tentativas de login erradas por e-mail (bloqueio local; o servidor também limita por IP).
   const falhas = useRef(new Map<string, { quantidade: number; bloqueadoAte: number }>());
@@ -173,6 +183,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { ok: false, erro: `${mensagemDoErro(troca.error)} Peça um novo código.` };
       }
       falhas.current.delete(normalizarEmail(email));
+      // Não entra direto: encerra a sessão do código (e as de outros aparelhos, que ainda
+      // usavam a senha antiga) para o usuário fazer login com a senha nova.
+      await supabase.auth.signOut();
       return { ok: true };
     } finally {
       setRedefinindo(false);
@@ -196,6 +209,75 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [userId],
   );
 
+  // ------------------------------------------------ alterar senha (regra em src/data/senha.ts)
+  const enviarCodigoSenha = useCallback(async (): Promise<Resultado> => {
+    const { error } = await supabase.auth.reauthenticate();
+    return error ? { ok: false, erro: mensagemDoErro(error) } : { ok: true };
+  }, []);
+
+  const conferirCodigoSenha = useCallback(async (codigo: string) => {
+    const { data, error } = await supabase.rpc('conferir_codigo_senha', { p_codigo: codigo });
+    if (error) {
+      const semConexao = error.message.includes('Failed to fetch') || error.message.includes('Network request failed');
+      return {
+        ok: false as const,
+        erro: semConexao ? 'Sem conexão com o servidor. Verifique a internet e tente novamente.' : 'Não foi possível conferir o código. Tente novamente.',
+        pedirOutro: false,
+      };
+    }
+    const r = data as { status: 'ok' | 'incorreto' | 'vencido' | 'bloqueado' | 'sem_codigo'; restantes?: number };
+    switch (r.status) {
+      case 'ok':
+        return { ok: true as const };
+      case 'incorreto': {
+        const restam = r.restantes ?? 0;
+        return {
+          ok: false as const,
+          erro: `Código incorreto. ${restam === 1 ? 'Resta 1 tentativa' : `Restam ${restam} tentativas`}.`,
+          pedirOutro: false,
+        };
+      }
+      case 'bloqueado':
+        return { ok: false as const, erro: 'Muitas tentativas erradas. Peça um novo código.', pedirOutro: true };
+      default:
+        return { ok: false as const, erro: 'O código venceu. Peça um novo código.', pedirOutro: true };
+    }
+  }, []);
+
+  const email = session?.user.email;
+  const alterarSenha = useCallback(
+    async ({ atual, nova, codigo }: { atual: string; nova: string; codigo: string }): Promise<ResultadoAlterarSenha> => {
+      if (!email) return { ok: false, erro: 'Sessão expirada. Entre de novo.', campo: 'geral' };
+      // Confere a senha atual no Supabase Auth (renova a sessão deste aparelho).
+      const login = await supabase.auth.signInWithPassword({ email, password: atual });
+      if (login.error) {
+        return login.error.code === 'invalid_credentials'
+          ? { ok: false, erro: 'Senha atual incorreta.', campo: 'atual' }
+          : { ok: false, erro: mensagemDoErro(login.error), campo: 'geral' };
+      }
+      // `nonce` = código do e-mail (exigido quando "Secure password change" está ligado);
+      // `current_password` vale quando "Require current password" está ligado no painel.
+      const troca = await supabase.auth.updateUser({ password: nova, nonce: codigo, current_password: atual });
+      if (troca.error) {
+        switch (troca.error.code) {
+          case 'reauthentication_not_valid':
+          case 'reauthentication_needed':
+            return { ok: false, erro: 'O código venceu ou não vale mais. Peça um novo código.', campo: 'codigo' };
+          case 'current_password_mismatch':
+            return { ok: false, erro: 'Senha atual incorreta.', campo: 'atual' };
+          case 'same_password':
+          case 'weak_password':
+            return { ok: false, erro: mensagemDoErro(troca.error), campo: 'nova' };
+        }
+        return { ok: false, erro: mensagemDoErro(troca.error), campo: 'geral' };
+      }
+      // Quem estava logado com a senha antiga em outro aparelho precisa entrar de novo.
+      await supabase.auth.signOut({ scope: 'others' });
+      return { ok: true };
+    },
+    [email],
+  );
+
   const sair = useCallback(async () => {
     await supabase.auth.signOut();
   }, []);
@@ -213,9 +295,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       pedirRecuperacao,
       redefinirSenha,
       atualizarUsuario,
+      enviarCodigoSenha,
+      conferirCodigoSenha,
+      alterarSenha,
       sair,
     }),
-    [carregando, session, redefinindo, usuario, entrar, cadastrar, confirmarCadastro, reenviarConfirmacao, pedirRecuperacao, redefinirSenha, atualizarUsuario, sair],
+    [
+      carregando,
+      session,
+      redefinindo,
+      usuario,
+      entrar,
+      cadastrar,
+      confirmarCadastro,
+      reenviarConfirmacao,
+      pedirRecuperacao,
+      redefinirSenha,
+      atualizarUsuario,
+      enviarCodigoSenha,
+      conferirCodigoSenha,
+      alterarSenha,
+      sair,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

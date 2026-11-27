@@ -1,26 +1,48 @@
-import { StyleSheet, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Button, Text } from 'react-native-paper';
 
 import { GastoForm } from '@/components/GastoForm';
 import { useEscola } from '@/data/EscolaContext';
-import { fechamentoDe, trimestreDaData } from '@/data/relatorio';
+import type { Gasto } from '@/data/gastos';
 import { colors, fonts } from '@/theme';
 
-/** Edição de um gasto: /relatorios/gastos/:id (só em trimestre aberto). */
+/** Edição de um gasto: /relatorios/gastos/:id (GET /expenses/:id; só em período de aulas aberto). */
 export default function EditarGastoScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { gastos, fechamentos } = useEscola();
-  const gasto = gastos.find((g) => g.id === id);
+  const { carregarGasto, periodos } = useEscola();
+  const [estado, setEstado] = useState<{ id: string; gasto: Gasto | null; erro: string | null } | null>(null);
 
-  if (!gasto || fechamentoDe(trimestreDaData(gasto.data), fechamentos)) {
+  useEffect(() => {
+    let ativo = true;
+    carregarGasto(id).then((r) => {
+      if (ativo) setEstado({ id, gasto: r.ok ? r.dado : null, erro: r.ok ? null : r.erro });
+    });
+    return () => {
+      ativo = false;
+    };
+  }, [id, carregarGasto]);
+
+  if (!estado || estado.id !== id) {
     return (
-      <View style={styles.notFound}>
+      <View style={styles.centro}>
+        <ActivityIndicator color={colors.primary} accessibilityLabel="Carregando gasto" />
+      </View>
+    );
+  }
+
+  const { gasto, erro } = estado;
+  const fechado = !!gasto && periodos.find((p) => p.id === gasto.periodoId)?.status === 'fechado';
+
+  if (!gasto || fechado) {
+    return (
+      <View style={styles.centro}>
         <Text style={styles.text}>
-          {gasto ? 'Este gasto é de um trimestre fechado e não pode ser alterado.' : 'Gasto não encontrado.'}
+          {fechado ? 'Este gasto é de um período fechado e não pode ser alterado.' : (erro ?? 'Gasto não encontrado.')}
         </Text>
-        <Button onPress={() => router.replace('/relatorios')} textColor={colors.primary}>
-          Voltar para relatórios
+        <Button onPress={() => router.replace('/relatorios/gastos')} textColor={colors.primary}>
+          Voltar para gastos
         </Button>
       </View>
     );
@@ -30,12 +52,13 @@ export default function EditarGastoScreen() {
 }
 
 const styles = StyleSheet.create({
-  notFound: {
+  centro: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 12,
     paddingHorizontal: 32,
+    backgroundColor: colors.background,
   },
   text: {
     textAlign: 'center',

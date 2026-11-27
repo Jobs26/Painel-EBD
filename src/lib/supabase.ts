@@ -9,7 +9,7 @@ const chave = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
 if (!url || !chave) {
   throw new Error(
-    'Supabase não configurado: crie o arquivo .env.local (veja .env.example) e reinicie o `npm start`.',
+    'Supabase não configurado: crie o arquivo .env.development.local (veja .env.example) e reinicie o `npm start`.',
   );
 }
 

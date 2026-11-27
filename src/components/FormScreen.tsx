@@ -1,21 +1,15 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-  type ComponentRef,
-  type ReactNode,
-} from 'react';
-import { Keyboard, KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { useState, type ReactNode } from 'react';
+import { KeyboardAvoidingView, StyleSheet, View } from 'react-native';
 import { router, type Href } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon, IconButton, Text } from 'react-native-paper';
 
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { RolagemComTeclado } from '@/components/RolagemComTeclado';
 import { colors, fonts } from '@/theme';
+
+export { useRevelarCampo } from '@/components/RolagemComTeclado';
 
 type FormScreenProps = {
   title: string;
@@ -36,63 +30,10 @@ export function sairDoFormulario(fallbackHref: Href) {
   else router.replace(fallbackHref);
 }
 
-/** Elemento que sabe medir a própria posição na tela (campo de texto). */
-type Mensuravel = { measureInWindow: (cb: (x: number, y: number, w: number, h: number) => void) => void };
-
-const RevelarCampoContext = createContext<(campo?: Mensuravel | null) => void>(() => {});
-
-/**
- * Função que rola o formulário até o campo ficar acima do teclado.
- * Os campos chamam no `onFocus` passando a própria ref.
- */
-export const useRevelarCampo = () => useContext(RevelarCampoContext);
-
-/** Campo em foco segundo o React Native (não existe na versão web). */
-function campoEmFoco(): Mensuravel | null {
-  const state = TextInput.State as { currentlyFocusedInput?: () => Mensuravel | null };
-  return typeof state.currentlyFocusedInput === 'function' ? state.currentlyFocusedInput() : null;
-}
-
-/** Espaço livre entre o campo em foco e o teclado/rodapé. */
-const MARGEM_CAMPO = 28;
-
 /** Estrutura das telas de cadastro: cabeçalho com voltar, conteúdo rolável e rodapé fixo. */
 export function FormScreen({ title, subtitle, fallbackHref, dirty, footer, children }: FormScreenProps) {
   const insets = useSafeAreaInsets();
   const [confirmarSaida, setConfirmarSaida] = useState(false);
-
-  const areaRef = useRef<ComponentRef<typeof View>>(null);
-  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
-  const deslocamento = useRef(0);
-  const ultimoCampo = useRef<Mensuravel | null>(null);
-
-  // No Expo Go não há o react-native-keyboard-controller: o KeyboardAvoidingView encolhe
-  // a área do formulário e aqui rolamos até o campo em foco ficar visível.
-  const revelarCampo = useCallback((informado?: Mensuravel | null) => {
-    if (informado) ultimoCampo.current = informado;
-    // Espera o KeyboardAvoidingView aplicar o novo tamanho antes de medir.
-    setTimeout(() => {
-      const campo = informado ?? campoEmFoco() ?? ultimoCampo.current;
-      const area = areaRef.current;
-      if (!campo || !area) return;
-      area.measureInWindow((_ax, areaY, _aw, areaAltura) => {
-        campo.measureInWindow((_x, y, _w, altura) => {
-          const limiteInferior = areaY + areaAltura - MARGEM_CAMPO;
-          const limiteSuperior = areaY + MARGEM_CAMPO;
-          if (y + altura > limiteInferior) {
-            scrollRef.current?.scrollTo({ y: deslocamento.current + (y + altura - limiteInferior), animated: true });
-          } else if (y < limiteSuperior) {
-            scrollRef.current?.scrollTo({ y: Math.max(0, deslocamento.current - (limiteSuperior - y)), animated: true });
-          }
-        });
-      });
-    }, 150);
-  }, []);
-
-  useEffect(() => {
-    const assinatura = Keyboard.addListener('keyboardDidShow', () => revelarCampo());
-    return () => assinatura.remove();
-  }, [revelarCampo]);
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior="padding">
@@ -118,21 +59,7 @@ export function FormScreen({ title, subtitle, fallbackHref, dirty, footer, child
         </View>
       </View>
 
-      <View ref={areaRef} style={styles.flex}>
-        <ScrollView
-          ref={scrollRef}
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-          // O teclado numérico do iOS não tem "OK": arrastar a tela fecha o teclado.
-          keyboardDismissMode="on-drag"
-          onScroll={(e) => {
-            deslocamento.current = e.nativeEvent.contentOffset.y;
-          }}
-          scrollEventThrottle={32}
-        >
-          <RevelarCampoContext.Provider value={revelarCampo}>{children}</RevelarCampoContext.Provider>
-        </ScrollView>
-      </View>
+      <RolagemComTeclado contentContainerStyle={styles.content}>{children}</RolagemComTeclado>
 
       {footer ? <View style={styles.footer}>{footer}</View> : null}
 

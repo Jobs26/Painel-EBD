@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet } from 'react-native';
+import { KeyboardAvoidingView, StyleSheet } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 
+import { RolagemComTeclado } from '@/components/RolagemComTeclado';
 import { colors } from '@/theme';
 
 type AuthScreenProps = {
@@ -12,21 +13,17 @@ type AuthScreenProps = {
   paddingHorizontal: number;
 };
 
-/** Contêiner rolável com fundo creme usado nas telas de autenticação. */
+/**
+ * Contêiner rolável com fundo creme usado nas telas de autenticação.
+ * O teclado nunca cobre o campo em foco nem o rótulo dele (iOS e Android).
+ */
 export function AuthScreen({ children, paddingTop, paddingHorizontal }: AuthScreenProps) {
   return (
-    <KeyboardAvoidingView
-      style={styles.flex}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <KeyboardAvoidingView style={styles.flex} behavior="padding">
       <StatusBar style="dark" />
-      <ScrollView
-        style={styles.flex}
-        contentContainerStyle={[styles.content, { paddingTop, paddingHorizontal }]}
-        keyboardShouldPersistTaps="handled"
-      >
+      <RolagemComTeclado contentContainerStyle={[styles.content, { paddingTop, paddingHorizontal }]}>
         {children}
-      </ScrollView>
+      </RolagemComTeclado>
     </KeyboardAvoidingView>
   );
 }

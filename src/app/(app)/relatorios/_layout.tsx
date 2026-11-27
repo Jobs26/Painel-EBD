@@ -2,7 +2,7 @@ import { Stack } from 'expo-router';
 
 import { colors } from '@/theme';
 
-/** Pilha da aba Relatórios: trimestre → lançamento de um domingo. */
+/** Pilha da aba Relatórios: período de aulas → lançamento de uma aula / gastos. */
 export default function RelatoriosLayout() {
   return (
     <Stack
